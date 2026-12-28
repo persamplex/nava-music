@@ -1,0 +1,22 @@
+# Build artifacts
+build-manual/
+app/build/
+build/
+.gradle/
+*.apk
+*.aab
+*.dex
+*.class
+
+# Signing / secrets
+*.keystore
+*.jks
+keystore.properties
+
+# Local config
+local.properties
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
