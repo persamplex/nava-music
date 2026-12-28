@@ -1,166 +1,148 @@
 package ir.nava.music
 
 import android.Manifest
-import android.animation.ValueAnimator
-import android.app.Activity
-import android.app.AlertDialog
-import android.content.ContentUris
-import android.content.Intent
+import android.app.*
+import android.content.*
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Outline
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
+import android.database.ContentObserver
+import android.graphics.*
+import android.graphics.drawable.*
 import android.net.Uri
-import android.os.Build
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.os.*
 import android.provider.MediaStore
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup
-import android.view.ViewOutlineProvider
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
-import android.widget.BaseAdapter
-import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.ListView
-import android.widget.SeekBar
-import android.widget.TextView
-import android.widget.Toast
+import android.view.*
+import android.widget.*
 import java.net.URL
 import java.util.concurrent.Executors
 import kotlin.math.abs
-import kotlin.math.sin
 
 class MainActivity : Activity() {
-    private val bg = Color.parseColor("#0B0B0F")
-    private val card = Color.parseColor("#17171F")
-    private val cardStroke = Color.parseColor("#262633")
-    private val accent = Color.parseColor("#1ED760")
-    private val muted = Color.parseColor("#A7A7B3")
+    private val bg = Color.rgb(15,16,22)
+    private val panel = Color.rgb(34,35,46)
+    private val accent = Color.rgb(255,154,117)
+    private val muted = Color.rgb(179,179,196)
+    private val io = Executors.newFixedThreadPool(4)
+    private val handler = Handler(Looper.getMainLooper())
     private lateinit var signals: Signals
-    private var tracks: List<Track> = emptyList()
-    private var suggestions: List<Suggestion> = emptyList()
+    private var tracks = emptyList<Track>()
+    private var suggestions = emptyList<Suggestion>()
     private var tab = 0
+    private var likedOnly = false
+    private var filter = ""
     private lateinit var list: ListView
     private lateinit var tasteText: TextView
-    private lateinit var chipsRow: LinearLayout
+    private lateinit var heading: TextView
+    private lateinit var filters: LinearLayout
     private lateinit var miniBar: LinearLayout
+    private lateinit var miniArt: ImageView
+    private lateinit var miniPlay: Glyph
     private lateinit var miniTitle: TextView
     private lateinit var miniArtist: TextView
-    private lateinit var miniArt: ImageView
-    private lateinit var miniPlay: TextView
     private lateinit var nowPlaying: LinearLayout
     private lateinit var npArt: ImageView
     private lateinit var npTitle: TextView
     private lateinit var npArtist: TextView
-    private lateinit var npTags: TextView
     private lateinit var npSeek: SeekBar
-    private lateinit var npPlay: TextView
-    private lateinit var npLike: TextView
-    private lateinit var npTime: TextView
-    private lateinit var navPlayer: TextView
-    private lateinit var navExplore: TextView
-    private val handler = Handler(Looper.getMainLooper())
-    private val io = Executors.newFixedThreadPool(3)
-    private val artCache = mutableMapOf<String, Bitmap?>()
+    private lateinit var elapsed: TextView
+    private lateinit var remaining: TextView
+    private lateinit var npPlay: Glyph
+    private lateinit var npLike: Glyph
+    private lateinit var npDownload: Glyph
+    private val nav = mutableListOf<Pair<Glyph,TextView>>()
+    private val adapter = Songs()
+    private var scanning = false
+    private var fetching = false
+    private var rescan = false
+    private var observing = false
     private var seeking = false
-    private var dataVersion = 0
-    private val animatedRows = mutableSetOf<String>()
-    private var lastNpKey: String? = null
-    private var miniShown = false
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun tv(text: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false) =
-        TextView(this).apply {
-            this.text = text; textSize = size; setTextColor(color)
-            if (bold) typeface = Typeface.DEFAULT_BOLD
-            includeFontPadding = false
-        }
-    private fun round(color: Int, radius: Int = 20, stroke: Int? = null) = GradientDrawable().apply {
-        setColor(color); cornerRadius = dp(radius).toFloat()
-        if (stroke != null) setStroke(dp(1), stroke)
-    }
-    private fun roundedClip(v: View, radiusDp: Int) {
-        v.clipToOutline = true
-        v.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                outline.setRoundRect(0, 0, view.width, view.height, dp(radiusDp).toFloat())
+    @Volatile private var generation = 0
+    private val update = Runnable { scan() }
+    private val downloads = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L)
+            if (id < 0 || !hasAudio()) return
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            io.execute {
+                val path = runCatching {
+                    manager.query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                        if (!c.moveToFirst() || c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) !=
+                            DownloadManager.STATUS_SUCCESSFUL) return@use null
+                        val uri = Uri.parse(c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)))
+                        uri.path?.takeIf { uri.scheme == "file" && it.contains("/Download/Nava/") }
+                    }
+                }.getOrNull()
+                if (path != null) android.media.MediaScannerConnection.scanFile(applicationContext,
+                    arrayOf(path),null) { _,_ -> handler.post { if (!isDestroyed) scan() } }
+                handler.postDelayed({ if (!isDestroyed) scan() },1200)
             }
         }
     }
-    private fun pop(v: View, scale: Float = 1.35f) {
-        v.animate().cancel()
-        v.scaleX = 1f; v.scaleY = 1f
-        v.animate().scaleX(scale).scaleY(scale).setDuration(110)
-            .withEndAction {
-                v.animate().scaleX(1f).scaleY(1f).setDuration(220)
-                    .setInterpolator(OvershootInterpolator(2.2f)).start()
-            }.start()
-    }
-    private fun pressFx(v: View) {
-        v.setOnTouchListener { view, e ->
-            when (e.action) {
-                android.view.MotionEvent.ACTION_DOWN ->
-                    view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90).start()
-                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(160)
-                        .setInterpolator(DecelerateInterpolator()).start()
-            }
-            false
+    private val observer = object: ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+            handler.removeCallbacks(update)
+            handler.postDelayed(update,650)
         }
     }
-
-    /** اکولایزر زنده سه‌میله‌ای کنار آهنگ در حال پخش */
-    inner class EqView : View(this@MainActivity) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
-        private var t = 0f
-        var active = false
-            set(v) { field = v; if (v) postInvalidateOnAnimation() }
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            if (!active) return
-            t += 0.16f
-            val bw = width / 5f
-            for (i in 0 until 3) {
-                val h = height * (0.35f + 0.55f * abs(sin(t + i * 1.1f)))
-                val x = bw * (0.5f + i * 1.5f)
-                canvas.drawRoundRect(x, height - h, x + bw, height.toFloat(), bw / 2, bw / 2, paint)
+    private val tick = object: Runnable {
+        override fun run() {
+            if (nowPlaying.visibility == View.VISIBLE && !seeking) {
+                val duration = PlayerService.durationMs().coerceAtLeast(0)
+                val pos = PlayerService.positionMs().coerceAtLeast(0)
+                npSeek.progress = if (duration > 0) (pos * 1000L / duration).toInt() else 0
+                elapsed.text = clock(pos.toLong())
+                remaining.text = clock(duration.toLong())
             }
-            postInvalidateDelayed(50)
+            handler.postDelayed(this,500)
         }
     }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        signals = Signals(this); PlayerService.signals = signals
+        signals = Signals(this)
+        PlayerService.signals = signals
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
         buildUi()
         PlayerService.listener = { handler.post { refreshPlayerUi() } }
-        handler.post(object : Runnable {
-            override fun run() { refreshProgress(); handler.postDelayed(this, 250) }
-        })
+        val completed = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloads,completed,Context.RECEIVER_EXPORTED)
+        else registerReceiver(downloads,completed)
         requestAudioPermission()
         Updater.check(this)
     }
-
-    // ---------- permission + scan ----------
+    override fun onResume() {
+        super.onResume()
+        refreshPlayerUi()
+        handler.post(tick)
+        if (hasAudio()) watch()
+    }
+    override fun onPause() {
+        handler.removeCallbacks(tick)
+        super.onPause()
+    }
+    override fun onDestroy() {
+        generation++
+        PlayerService.listener = null
+        unregisterReceiver(downloads)
+        if (observing) contentResolver.unregisterContentObserver(observer)
+        handler.removeCallbacksAndMessages(null)
+        io.shutdownNow()
+        super.onDestroy()
+    }
+    private fun hasAudio() = checkSelfPermission(audioPerm()) == PackageManager.PERMISSION_GRANTED
+    private fun watch() {
+        if (!observing) {
+            contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,true,observer)
+            observing = true
+        }
+        if (!scanning) scan()
+    }
     private fun audioPerm() = if (Build.VERSION.SDK_INT >= 33)
         Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
 
     private fun requestAudioPermission() {
         val perms = mutableListOf(audioPerm())
         if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        if (checkSelfPermission(audioPerm()) == PackageManager.PERMISSION_GRANTED) { scan(); return }
+        if (checkSelfPermission(audioPerm()) == PackageManager.PERMISSION_GRANTED) { return }
         AlertDialog.Builder(this)
             .setTitle("دسترسی به آهنگ‌ها")
             .setMessage("نوا برای پیدا کردن آهنگ‌های گوشی و شناخت سلیقه‌ات به دسترسی فایل‌های صوتی نیاز دارد. آهنگ‌ها فقط روی گوشی خودت خوانده می‌شوند.")
@@ -171,360 +153,404 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
-        if (checkSelfPermission(audioPerm()) == PackageManager.PERMISSION_GRANTED) scan()
+        if (checkSelfPermission(audioPerm()) == PackageManager.PERMISSION_GRANTED) watch()
         else tasteText.text = "دسترسی داده نشد؛ از تنظیمات گوشی به نوا دسترسی آهنگ‌ها را بده"
     }
-
-    private fun scan() {
-        tasteText.text = "در حال پیدا کردن آهنگ‌های گوشی…"
+    private fun scan(reset: Boolean = false) {
+        if (!hasAudio()) { requestAudioPermission(); return }
+        if (scanning) { rescan = true; return }
+        scanning = true
+        val token = ++generation
+        if (reset) { likedOnly = false; filter = "" }
+        status()
         io.execute {
-            val found = mutableListOf<Track>()
-            val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            val cols = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM,
-                MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DATE_ADDED,
-                MediaStore.Audio.Media.DATE_MODIFIED, MediaStore.Audio.Media.ALBUM_ID)
-            try {
-                contentResolver.query(uri, cols,
-                    "${MediaStore.Audio.Media.IS_MUSIC}!=0 AND ${MediaStore.Audio.Media.DURATION}>20000",
-                    null, "${MediaStore.Audio.Media.DATE_ADDED} DESC")?.use { c ->
-                    while (c.moveToNext()) {
-                        val id = c.getLong(0)
-                        found.add(Track(id, c.getString(1) ?: "نامشخص",
-                            KB.cleanArtist(c.getString(2) ?: "نامشخص"), c.getString(3) ?: "",
-                            c.getLong(4), c.getLong(5), c.getLong(6), c.getLong(7),
-                            ContentUris.withAppendedId(uri, id).toString()))
+            val result = runCatching { Library.read(this) }
+            handler.post {
+                if (isDestroyed) return@post
+                scanning = false
+                result.onSuccess { tracks = it }.onFailure { toast("خواندن آهنگ‌ها ممکن نشد") }
+                if (tab == 0) render(reset)
+                if (rescan) { rescan = false; scan() }
+            }
+            result.getOrNull()?.let { files ->
+                val tagged = Library.enrich(this,files) { token == generation }
+                if (token == generation && tagged != files) handler.post {
+                    if (token == generation) { tracks = tagged; if (tab == 0) render() }
+                }
+            }
+        }
+    }
+    private fun explore() {
+        if (fetching) return
+        fetching = true
+        status()
+        val snapshot = tracks
+        io.execute {
+            val items = runCatching { Explore.fetch(buildProfile(snapshot,signals),snapshot,signals) }.getOrDefault(emptyList())
+            handler.post {
+                if (isDestroyed) return@post
+                fetching = false
+                if (items.isNotEmpty()) suggestions = items else toast("پیشنهاد تازه‌ای پیدا نشد")
+                if (tab == 1) render(true)
+            }
+        }
+    }
+
+    private fun dp(n: Int) = (n * resources.displayMetrics.density + 0.5f).toInt()
+    private fun clock(ms: Long) = java.lang.String.format(java.util.Locale.US,"%d:%02d",ms/60000,ms/1000%60)
+    private fun toast(message: String) = Toast.makeText(this,message,Toast.LENGTH_SHORT).show()
+    private fun box(color: Int, r: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(r).toFloat() }
+    private fun row(vertical: Boolean = false) = LinearLayout(this).apply {
+        orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    private fun label(value: String, size: Int, ink: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
+        text = value; textSize = size.toFloat(); setTextColor(ink)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+        maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        textAlignment = View.TEXT_ALIGNMENT_GRAVITY
+        gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
+    }
+    private fun LinearLayout.put(v: View, w: Int = -2, h: Int = -2, weight: Float = 0f) {
+        addView(v,LinearLayout.LayoutParams(if(w>0) dp(w) else w,if(h>0) dp(h) else h,weight))
+    }
+    private fun LinearLayout.space(n: Int) = put(View(context),n,n)
+    private fun icon(name: String, desc: String, color: Int = muted, size: Int = 23, action: (() -> Unit)? = null) =
+        Glyph(this,name,desc,color,size).apply {
+            if (action != null) setOnClickListener { action() }
+            isFocusable = false
+        }
+    private open inner class Sleeve(private val radius: Int) : ImageView(this@MainActivity) {
+        private val mask = Path()
+        override fun onSizeChanged(w: Int,h: Int,oldW: Int,oldH: Int) {
+            super.onSizeChanged(w,h,oldW,oldH)
+            mask.reset()
+            val r = dp(radius).toFloat()
+            mask.addRoundRect(0f,0f,w.toFloat(),h.toFloat(),r,r,Path.Direction.CW)
+        }
+        override fun onDraw(canvas: Canvas) {
+            canvas.save()
+            canvas.clipPath(mask)
+            super.onDraw(canvas)
+            canvas.restore()
+        }
+    }
+    private fun art(radius: Int) = Sleeve(radius).apply {
+        background = box(panel,radius); clipToOutline = true
+        scaleType = ImageView.ScaleType.CENTER_CROP
+    }
+    private fun buildUi() {
+        val root = FrameLayout(this).apply { setBackgroundColor(bg); layoutDirection = View.LAYOUT_DIRECTION_RTL }
+        val main = row(true)
+        val head = row().apply { setPadding(dp(21),dp(12),dp(21),dp(8)) }
+        val titles = row(true).apply { setPadding(dp(10),0,0,0) }
+        heading = label("",27,Color.WHITE,true)
+        tasteText = label("",13,muted)
+        titles.put(heading,-1); titles.put(tasteText,-1)
+        head.put(titles,0,-2,1f)
+        head.put(label("نوا",21,accent,true))
+        head.space(6); head.put(icon("wave","",accent,28),30,44)
+        main.put(head,-1)
+        filters = row().apply { setPadding(dp(16),0,dp(16),0) }
+        main.put(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; addView(filters)
+        },-1,52)
+        list = object : ListView(this) {
+            private var origin = 0f
+            private var pulling = false
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                val distance = event.y - origin
+                when(event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { origin = event.y; pulling = !canScrollVertically(-1) }
+                    MotionEvent.ACTION_MOVE -> if (pulling) {
+                        if (distance < -dp(6) || canScrollVertically(-1)) pulling = false
+                        else if (distance > dp(12)) {
+                            translationY = (distance * 0.32f).coerceAtMost(dp(45).toFloat())
+                            tasteText.text = if (distance > dp(78)) "برای تازه‌سازی رها کن" else "برای تازه‌سازی پایین بکش"
+                        }
+                    }
+                    MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL -> {
+                        val refresh = pulling && distance > dp(78) && event.actionMasked == MotionEvent.ACTION_UP
+                        animate().translationY(0f).setDuration(160).start()
+                        if (refresh) { if (tab == 0) scan(true) else explore() }
+                        status()
+                        pulling = false
                     }
                 }
-            } catch (e: Exception) {}
-            tracks = found.sortedByDescending { signals.weight(it) }
-            handler.post {
-                dataVersion++; animatedRows.clear()
-                updateTasteText(); (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
-                if (tracks.isEmpty()) tasteText.text = "آهنگی روی گوشی پیدا نشد"
+                return super.onTouchEvent(event)
+            }
+        }.apply {
+            divider = null; isVerticalScrollBarEnabled = false
+            adapter = this@MainActivity.adapter
+            setOnItemClickListener { _,_,index,_ ->
+                PlayerService.queue = this@MainActivity.adapter.items
+                startService(Intent(context,PlayerService::class.java).setAction("play_at").putExtra("i",index))
+                open(true)
             }
         }
-    }
-
-    private fun profile() = buildProfile(tracks, signals)
-    private fun updateTasteText() {
-        if (tracks.isEmpty()) return
-        val p = profile()
-        tasteText.text = "${tracks.size} آهنگ روی گوشی"
-        chipsRow.removeAllViews()
-        val chips = mutableListOf<String>()
-        p.genres.firstOrNull()?.let { chips.add(it.first) }
-        chips.addAll(p.moods.take(2).map { it.first })
-        p.styles.firstOrNull()?.let { chips.add(it.first) }
-        chips.distinct().forEachIndexed { i, label ->
-            val chip = tv(label, 12.5f, if (i == 0) Color.BLACK else accent, true).apply {
-                background = round(if (i == 0) accent else Color.parseColor("#14281B"), 50,
-                    if (i == 0) null else Color.parseColor("#1E4630"))
-                setPadding(dp(14), dp(7), dp(14), dp(7))
-                alpha = 0f; translationY = dp(10).toFloat()
-                animate().alpha(1f).translationY(0f).setStartDelay(i * 70L)
-                    .setDuration(320).setInterpolator(DecelerateInterpolator()).start()
-            }
-            chipsRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply {
-                if (i > 0) marginStart = dp(8)
-            })
+        main.put(list,-1,0,1f)
+        miniBar = row().apply {
+            background = box(panel,20); setPadding(dp(5),dp(9),dp(10),dp(9))
+            setOnClickListener { open(true) }; visibility = View.GONE
         }
-    }
-
-    // ---------- UI ----------
-    private fun buildUi() {
-        val root = FrameLayout(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.parseColor("#10131A"), bg))
+        miniArt = art(13); miniBar.put(miniArt,48,48); miniBar.space(12)
+        miniTitle = label("",15,Color.WHITE,true); miniArtist = label("",12,muted)
+        miniBar.put(row(true).apply { put(miniTitle,-1); put(miniArtist,-1) },0,-2,1f)
+        miniPlay = icon("play","پخش",accent,26) { send("toggle") }
+        miniBar.put(miniPlay,48,48)
+        miniBar.put(icon("next","بعدی",Color.WHITE) { send("next") },46,48)
+        main.put(FrameLayout(this).apply {
+            setPadding(dp(12),dp(4),dp(12),0); addView(miniBar,-1,-2)
+        },-1)
+        val bottom = row()
+        listOf("آهنگ‌ها","اکسپلور").forEachIndexed { index, text ->
+            val g = icon(if(index == 0) "library" else "compass","")
+            val title = label(text,14,muted,true)
+            nav.add(g to title)
+            bottom.put(row().apply {
+                gravity = Gravity.CENTER
+                put(g,32,44); space(4); put(title)
+                setOnClickListener {
+                    if (tab == index) list.smoothScrollToPosition(0)
+                    else { tab = index; render(true) }
+                    if (index == 1 && suggestions.isEmpty()) explore()
+                }
+            },0,62,1f)
         }
-        val main = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(40), dp(22), dp(6))
-            addView(tv("نوا ♪", 32f, Color.WHITE, true))
-            tasteText = tv("…", 13.5f, muted).apply { setPadding(0, dp(6), 0, 0) }
-            addView(tasteText)
-            chipsRow = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, dp(4))
-            }
-            addView(HorizontalScrollView(this@MainActivity).apply {
-                isHorizontalScrollBarEnabled = false; addView(chipsRow)
-            })
-        }
-        main.addView(header)
-        list = ListView(this).apply {
-            divider = ColorDrawable(Color.TRANSPARENT); dividerHeight = dp(12)
-            setPadding(dp(16), dp(8), dp(16), dp(16)); clipToPadding = false
-            isVerticalScrollBarEnabled = false
-            adapter = TrackAdapter()
-            setOnItemClickListener { _, view, pos, _ -> pop(view, 1.015f); onRowClick(pos) }
-        }
-        main.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        miniBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            background = round(Color.parseColor("#1C1C26"), 20, cardStroke)
-            setPadding(dp(12), dp(10), dp(16), dp(10)); elevation = dp(8).toFloat()
-            visibility = View.GONE
-            miniArt = ImageView(this@MainActivity).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP; roundedClip(this, 12)
-            }
-            addView(miniArt, LinearLayout.LayoutParams(dp(48), dp(48)))
-            val texts = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0)
-            }
-            miniTitle = tv("", 14.5f, Color.WHITE, true).apply { maxLines = 1 }
-            miniArtist = tv("", 12f, muted).apply { maxLines = 1; setPadding(0, dp(3), 0, 0) }
-            texts.addView(miniTitle); texts.addView(miniArtist)
-            addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-            miniPlay = tv("▶", 24f, accent, true).apply {
-                gravity = Gravity.CENTER; setPadding(dp(10), dp(6), dp(6), dp(6))
-                setOnClickListener { pop(this, 1.3f); sendService("toggle") }
-            }
-            addView(miniPlay)
-            setOnClickListener { showNowPlaying(true) }
-            pressFx(this)
-        }
-        main.addView(FrameLayout(this).apply {
-            setPadding(dp(16), dp(6), dp(16), dp(8)); addView(miniBar)
-        })
-
-        val nav = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            background = round(Color.parseColor("#14141C"), 24, cardStroke)
-            setPadding(dp(6), dp(6), dp(6), dp(6)); elevation = dp(10).toFloat()
-            fun navItem(label: String, t: Int) = tv(label, 15.5f, muted, true).apply {
-                gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12))
-                setOnClickListener { switchTab(t) }
-            }
-            navPlayer = navItem("♪  پلیر", 0)
-            navExplore = navItem("✦  اکسپلور", 1)
-            addView(navPlayer, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(navExplore, LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        main.addView(FrameLayout(this).apply {
-            setPadding(dp(22), dp(4), dp(22), dp(22)); addView(nav)
-        })
-        root.addView(main)
-        nowPlaying = buildNowPlaying()
-        root.addView(nowPlaying)
+        main.put(bottom,-1)
+        root.addView(main,-1,-1)
+        nowPlaying = player()
+        root.addView(nowPlaying,-1,-1)
         setContentView(root)
-        paintNav()
+        render()
     }
-
-    private fun paintNav() {
-        fun paint(v: TextView, selected: Boolean) {
-            v.setTextColor(if (selected) Color.BLACK else muted)
-            v.background = if (selected) round(accent, 18) else null
-            if (selected) pop(v, 1.04f)
+    private fun status() {
+        tasteText.text = when {
+            tab == 1 && fetching -> "در حال یافتن پیشنهادهای تازه…"
+            tab == 1 && suggestions.isEmpty() -> "برای تلاش دوباره پایین بکش"
+            tab == 1 -> "بر اساس سلیقهٔ شنیداری تو"
+            scanning -> "در حال بررسی آهنگ‌ها…"
+            !hasAudio() && tracks.isEmpty() -> "برای دسترسی به آهنگ‌ها پایین بکش"
+            adapter.items.isEmpty() -> "هنوز آهنگی اینجا نیست"
+            else -> "${adapter.items.size} آهنگ  ·  تازه‌ترین‌ها"
         }
-        paint(navPlayer, tab == 0); paint(navExplore, tab == 1)
     }
-
-    private fun buildNowPlaying(): LinearLayout {
-        val np = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setBackgroundColor(bg)
-            setPadding(dp(28), dp(44), dp(28), dp(30)); visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(-1, -1)
+    private fun render(reset: Boolean = false) {
+        heading.text = if (tab == 0) "کتابخانه" else "برای تو"
+        nav.forEachIndexed { index, (g,t) ->
+            g.ink = if (index == tab) accent else muted
+            g.invalidate(); t.setTextColor(g.ink)
         }
-        np.addView(tv("⌄", 30f, muted).apply {
-            setPadding(dp(6), 0, dp(6), 0)
-            setOnClickListener { showNowPlaying(false) }
-        })
-        npArt = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP; roundedClip(this, 28)
-            elevation = dp(24).toFloat()
+        val all = if (tab == 0) tracks else suggestions.map { it.track }
+        val genres = all.groupingBy { it.tags.genre }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
+        val chosen = if (tab == 0) filter else ""
+        if (tab == 0 && chosen !in genres) filter = ""
+        adapter.items = if (tab == 1) all else all.filter {
+            (!likedOnly || signals.isLiked(it.key)) && (filter.isEmpty() || it.tags.genre == filter)
         }
-        val artSize = (resources.displayMetrics.widthPixels * 0.80).toInt()
-        np.addView(npArt, LinearLayout.LayoutParams(artSize, artSize).apply {
-            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20); bottomMargin = dp(30)
-        })
-        npTitle = tv("", 25f, Color.WHITE, true).apply { gravity = Gravity.CENTER; maxLines = 2 }
-        npArtist = tv("", 16.5f, muted).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
-        npTags = tv("", 13f, accent).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) }
-        np.addView(npTitle); np.addView(npArtist); np.addView(npTags)
+        filters.removeAllViews()
+        fun chip(text: String, active: Boolean, click: () -> Unit) {
+            val item = label(text,13,if(active) bg else Color.WHITE,true).apply {
+                setPadding(dp(16),0,dp(16),0); background = box(if(active) accent else panel,20)
+                setOnClickListener { click() }
+            }
+            filters.put(item,-2,36); filters.space(8)
+        }
+        if (tab == 0) {
+            chip("همه",!likedOnly && filter.isEmpty()) { filter = ""; likedOnly = false; render(true) }
+            chip("محبوب‌ها",likedOnly) { likedOnly = true; filter = ""; render(true) }
+            genres.forEach { genre ->
+                chip(genre,genre == filter) { filter = genre; likedOnly = false; render(true) }
+            }
+        } else {
+            chip("تازه‌سازی",false) { explore() }
+            filters.put(label("پیش‌نمایش کوتاه آهنگ‌ها",13,muted))
+        }
+        status()
+        adapter.notifyDataSetChanged()
+        if (reset) list.setSelection(0)
+    }
+    private fun heart(g: Glyph,t: Track) {
+        val liked = signals.isLiked(t.key)
+        g.set(if(liked) "liked" else "heart",if(liked) accent else muted,if(liked) "حذف از محبوب‌ها" else "افزودن به محبوب‌ها")
+        g.setOnClickListener {
+            signals.setLiked(t.key,!liked)
+            g.scaleX = 0.76f; g.scaleY = 0.76f
+            g.animate().scaleX(1f).scaleY(1f).setDuration(180).start()
+            render()
+            PlayerService.current?.let { heart(npLike,it) }
+        }
+    }
+    private inner class SongRow : LinearLayout(this@MainActivity) {
+        val cover = art(13)
+        val title = label("",16,Color.WHITE,true)
+        val artist = label("",13,muted)
+        val time = label("",12,muted)
+        val like = icon("heart","محبوب‌ها")
+        val download = icon("download","دانلود",accent)
+        val close = icon("close","حذف پیشنهاد",muted,18)
+        init {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8),dp(10),dp(18),dp(10))
+            put(cover,56,56); space(12)
+            put(row(true).apply { put(title,-1); space(3); put(artist,-1) },0,-2,1f)
+            space(6); put(time); put(download,44,48); put(like,46,48); put(close,40,48)
+        }
+    }
+    private inner class Songs : BaseAdapter() {
+        var items = emptyList<Track>()
+        override fun getCount() = items.size
+        override fun getItem(i:Int) = items[i]
+        override fun getItemId(i:Int) = items[i].id
+        override fun getView(i:Int,old:View?,parent:ViewGroup):View {
+            val r = old as? SongRow ?: SongRow()
+            val t = items[i]
+            val active = t.key == PlayerService.current?.key
+            r.title.text = t.title
+            r.title.setTextColor(if(active) accent else Color.WHITE)
+            r.artist.text = (if (t.isPreview && resources.configuration.screenWidthDp < 360) listOf(t.artist) else listOf(t.artist,t.tags.genre)).distinct().filter { it != "نامشخص" }.joinToString("  ·  ").ifBlank { "هنرمند نامشخص" }
+            r.time.text = if(t.isPreview || t.durationMs<=0) "" else clock(t.durationMs)
+            r.download.visibility = if(t.isPreview) View.VISIBLE else View.GONE
+            r.close.visibility = r.download.visibility
+            r.download.contentDescription = "دانلود " + t.title
+            r.download.setOnClickListener { SongSearch.show(this@MainActivity,io,t) }
+            r.close.setOnClickListener {
+                signals.bump(t.key,"dismiss")
+                suggestions = suggestions.filterNot { it.track.key == t.key }; render()
+            }
+            heart(r.like,t)
+            loadArt(t,r.cover)
+            return r
+        }
+    }
+    private fun send(action: String) = startService(Intent(this,PlayerService::class.java).setAction(action))
+    private fun player(): LinearLayout {
+        val sheet = object: LinearLayout(this) {
+            private var x0 = 0f
+            private var y0 = 0f
+            private var skip = false
+            override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                    x0 = e.x; y0 = e.y
+                    val bounds = Rect()
+                    skip = npSeek.getGlobalVisibleRect(bounds) && bounds.contains(e.rawX.toInt(),e.rawY.toInt())
+                }
+                val dx = e.x - x0; val dy = e.y - y0
+                if (!skip && e.actionMasked == MotionEvent.ACTION_UP && maxOf(abs(dx),abs(dy)) > dp(60)) {
+                    val cancel = MotionEvent.obtain(e)
+                    cancel.action = MotionEvent.ACTION_CANCEL; super.dispatchTouchEvent(cancel); cancel.recycle()
+                    if (abs(dx) > abs(dy)) send(if(dx < 0) "next" else "previous_track")
+                    else if (dy > 0) open(false) else send("next")
+                    return true
+                }
+                return super.dispatchTouchEvent(e)
+            }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            isClickable = true
+            visibility = View.GONE
+            setBackgroundColor(bg)
+            setPadding(dp(16),0,dp(16),dp(12))
+        }
+        val top = row()
+        top.put(icon("down","بستن پخش‌کننده",Color.WHITE,24) { open(false) },48,48)
+        top.put(label("در حال پخش",14,Color.WHITE,true).apply { gravity = Gravity.CENTER },0,-2,1f)
+        npDownload = icon("download","دانلود",accent) {
+            PlayerService.current?.let { SongSearch.show(this,io,it) }
+        }
+        top.put(npDownload,48,48); sheet.put(top,-1,58)
+        npArt = object: Sleeve(26) {
+            override fun onMeasure(w:Int,h:Int) {
+                val n = minOf(MeasureSpec.getSize(w),MeasureSpec.getSize(h))
+                setMeasuredDimension(n,n)
+            }
+        }.apply { background = box(panel,26); clipToOutline = true; scaleType = ImageView.ScaleType.CENTER_CROP }
+        sheet.put(FrameLayout(this).apply {
+            setPadding(dp(14),dp(6),dp(14),dp(8))
+            addView(npArt,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
+        },-1,0,1f)
+        val info = row().apply { setPadding(dp(8),dp(8),dp(12),dp(4)) }
+        npTitle = label("",23,Color.WHITE,true); npArtist = label("",14,muted)
+        info.put(row(true).apply { put(npTitle,-1); space(4); put(npArtist,-1) },0,-2,1f)
+        npLike = icon("heart","محبوب‌ها",muted,28)
+        info.put(npLike,48,48); sheet.put(info,-1)
         npSeek = SeekBar(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             max = 1000
-            progressTintList = android.content.res.ColorStateList.valueOf(accent)
-            thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {}
-                override fun onStartTrackingTouch(sb: SeekBar?) { seeking = true }
-                override fun onStopTrackingTouch(sb: SeekBar?) {
+            thumbTintList = android.content.res.ColorStateList.valueOf(accent)
+            progressTintList = thumbTintList
+            setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s:SeekBar,p:Int,user:Boolean) {
+                    if (user) elapsed.text = clock(PlayerService.durationMs()*p.toLong()/1000)
+                }
+                override fun onStartTrackingTouch(s:SeekBar) { seeking = true }
+                override fun onStopTrackingTouch(s:SeekBar) {
+                    PlayerService.seekTo((PlayerService.durationMs()*s.progress.toLong()/1000).toInt())
                     seeking = false
-                    val d = PlayerService.durationMs()
-                    if (d > 0) PlayerService.seekTo(d * (sb?.progress ?: 0) / 1000)
                 }
             })
         }
-        np.addView(npSeek, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(26) })
-        npTime = tv("0:00 / 0:00", 12.5f, muted).apply { gravity = Gravity.CENTER }
-        np.addView(npTime)
-
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(22), 0, 0)
-        }
-        fun ctl(text: String, size: Float, action: () -> Unit) = tv(text, size, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(10))
-            setOnClickListener { pop(this, 1.25f); action() }
-        }
-        val shuffleBtn = ctl("⇄", 21f) {
-            PlayerService.shuffle = !PlayerService.shuffle
-            Toast.makeText(this, if (PlayerService.shuffle) "شافل روشن" else "شافل خاموش", Toast.LENGTH_SHORT).show()
-        }
-        val repeatBtn = ctl("↻", 21f) {
-            PlayerService.repeatOne = !PlayerService.repeatOne
-            Toast.makeText(this, if (PlayerService.repeatOne) "تکرار همین آهنگ" else "تکرار خاموش", Toast.LENGTH_SHORT).show()
-        }
-        npPlay = tv("▶", 40f, Color.BLACK, true).apply {
-            gravity = Gravity.CENTER; background = round(accent, 50)
-            setPadding(0, dp(16), 0, dp(16)); elevation = dp(10).toFloat()
-            setOnClickListener { pop(this, 1.12f); sendService("toggle") }
-        }
-        controls.addView(shuffleBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        controls.addView(ctl("⏮", 30f) { sendService("prev") }, LinearLayout.LayoutParams(0, -2, 1f))
-        controls.addView(npPlay, LinearLayout.LayoutParams(dp(84), dp(84)).apply {
-            marginStart = dp(8); marginEnd = dp(8)
-        })
-        controls.addView(ctl("⏭", 30f) { sendService("next") }, LinearLayout.LayoutParams(0, -2, 1f))
-        controls.addView(repeatBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        np.addView(controls)
-
-        npLike = tv("♡", 32f, muted).apply {
-            gravity = Gravity.CENTER; setPadding(dp(16), dp(20), dp(16), dp(8))
-            setOnClickListener {
-                val t = PlayerService.current ?: return@setOnClickListener
-                val liked = !signals.isLiked(t.key); signals.setLiked(t.key, liked)
-                pop(this, 1.45f); refreshPlayerUi(); updateTasteText()
+        sheet.put(npSeek,-1,44)
+        elapsed = label("0:00",12,muted); remaining = label("0:00",12,muted)
+        sheet.put(row().apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR; setPadding(dp(16),0,dp(16),0)
+            elapsed.gravity = Gravity.LEFT; put(elapsed,0,-2,1f); put(remaining)
+        },-1)
+        val controls = row().apply { layoutDirection = View.LAYOUT_DIRECTION_LTR }
+        fun mode(name:String,desc:String,active:Boolean,change:(Boolean)->Unit) {
+            val g = icon(name,desc,if(active) accent else muted)
+            g.isSelected = active
+            g.setOnClickListener {
+                g.isSelected = !g.isSelected; change(g.isSelected)
+                g.set(name,if(g.isSelected) accent else muted,desc)
             }
+            controls.put(g,0,48,1f)
         }
-        np.addView(npLike)
-        return np
+        mode("shuffle","پخش تصادفی",PlayerService.shuffle) { PlayerService.shuffle = it }
+        controls.put(icon("prev","قبلی",Color.WHITE,31) { send("previous_track") },0,56,1.3f)
+        npPlay = icon("play","پخش",bg,34) { send("toggle") }.apply { background = box(accent,40) }
+        controls.put(npPlay,74,74)
+        controls.put(icon("next","بعدی",Color.WHITE,31) { send("next") },0,56,1.3f)
+        mode("repeat","تکرار آهنگ",PlayerService.repeatOne) { PlayerService.repeatOne = it }
+        sheet.put(controls,-1,106)
+        return sheet
     }
-
-    private fun switchTab(t: Int) {
-        if (t == tab && suggestions.isNotEmpty()) return
-        tab = t; paintNav()
-        list.animate().cancel()
-        list.animate().alpha(0f).translationX(if (t == 1) -dp(28).toFloat() else dp(28).toFloat())
-            .setDuration(140).withEndAction {
-                dataVersion++; animatedRows.clear()
-                (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
-                list.translationX = if (t == 1) dp(28).toFloat() else -dp(28).toFloat()
-                list.animate().alpha(1f).translationX(0f).setDuration(280)
-                    .setInterpolator(DecelerateInterpolator()).start()
-            }.start()
-        if (t == 1 && suggestions.isEmpty()) loadExplore()
-    }
-
-    private fun loadExplore() {
-        tasteText.text = "در حال پیدا کردن آهنگ‌های هم‌فاز سلیقه‌ت…"
-        io.execute {
-            val s = try { Explore.fetch(profile(), tracks, signals) } catch (e: Exception) { emptyList() }
-            suggestions = s
-            handler.post {
-                updateTasteText(); dataVersion++; animatedRows.clear()
-                if (tab == 1) (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
-                if (s.isEmpty()) Toast.makeText(this, "پیشنهادی پیدا نشد؛ اینترنت را چک کن", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private fun onRowClick(pos: Int) {
-        if (tab == 0) {
-            tracks.getOrNull(pos) ?: return
-            PlayerService.queue = tracks
-        } else {
-            suggestions.getOrNull(pos) ?: return
-            PlayerService.queue = suggestions.map { it.track }
-        }
-        startService(Intent(this, PlayerService::class.java).setAction("play_at").putExtra("i", pos))
-        handler.postDelayed({ showNowPlaying(true) }, 90)
-    }
-
-    private fun sendService(action: String) =
-        startService(Intent(this, PlayerService::class.java).setAction(action))
-
-    private fun showNowPlaying(show: Boolean) {
+    private fun open(show: Boolean) {
+        nowPlaying.animate().cancel()
         if (show) {
-            if (nowPlaying.visibility == View.VISIBLE) { refreshPlayerUi(); return }
-            nowPlaying.visibility = View.VISIBLE
-            nowPlaying.alpha = 0f; nowPlaying.translationY = dp(70).toFloat()
-            nowPlaying.scaleX = 0.97f; nowPlaying.scaleY = 0.97f
-            nowPlaying.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                .setDuration(360).setInterpolator(DecelerateInterpolator()).start()
-            npArt.scaleX = 0.9f; npArt.scaleY = 0.9f
-            npArt.animate().scaleX(1f).scaleY(1f).setDuration(480)
-                .setInterpolator(OvershootInterpolator(1.1f)).start()
             refreshPlayerUi()
-        } else {
-            nowPlaying.animate().alpha(0f).translationY(dp(70).toFloat()).setDuration(240)
-                .setInterpolator(DecelerateInterpolator())
-                .withEndAction { nowPlaying.visibility = View.GONE; nowPlaying.alpha = 1f; nowPlaying.translationY = 0f }
-                .start()
-        }
+            nowPlaying.visibility = View.VISIBLE
+            nowPlaying.translationY = nowPlaying.height.coerceAtLeast(dp(240)).toFloat()
+            nowPlaying.animate().translationY(0f).setDuration(250).start()
+        } else nowPlaying.animate().translationY(nowPlaying.height.toFloat()).setDuration(210)
+            .withEndAction { nowPlaying.visibility = View.GONE }.start()
     }
-
     override fun onBackPressed() {
-        if (nowPlaying.visibility == View.VISIBLE) showNowPlaying(false) else super.onBackPressed()
+        if (nowPlaying.visibility == View.VISIBLE) open(false) else super.onBackPressed()
     }
-
-    private fun fmt(ms: Int): String {
-        val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60)
-    }
-
-    private fun refreshProgress() {
-        if (nowPlaying.visibility != View.VISIBLE || seeking) return
-        val d = PlayerService.durationMs(); val p = PlayerService.positionMs()
-        if (d > 0) {
-            val target = p * 1000 / d
-            if (abs(npSeek.progress - target) > 1) {
-                ValueAnimator.ofInt(npSeek.progress, target).apply {
-                    duration = 240; addUpdateListener { npSeek.progress = it.animatedValue as Int }
-                }.start()
-            }
-        }
-        npTime.text = "${fmt(p)} / ${fmt(d)}"
-    }
-
     private fun refreshPlayerUi() {
         val t = PlayerService.current
-        if (t != null && !miniShown) {
-            miniShown = true; miniBar.visibility = View.VISIBLE
-            miniBar.alpha = 0f; miniBar.translationY = dp(46).toFloat()
-            miniBar.animate().alpha(1f).translationY(0f).setDuration(380)
-                .setInterpolator(OvershootInterpolator(1.2f)).start()
+        miniBar.visibility = if(t == null) View.GONE else View.VISIBLE
+        if (t == null) return
+        miniTitle.text = t.title; npTitle.text = t.title
+        miniArtist.text = t.artist
+        npArtist.text = listOf(t.artist,t.tags.genre).distinct().filter { it != "نامشخص" }.joinToString("  ·  ").ifBlank { "هنرمند نامشخص" }
+        npDownload.visibility = if (t.isPreview) View.VISIBLE else View.INVISIBLE
+        listOf(miniPlay,npPlay).forEach {
+            if(PlayerService.playing) it.set("pause",it.ink,"مکث") else it.set("play",it.ink,"پخش")
         }
-        if (t == null) { miniShown = false; miniBar.visibility = View.GONE }
-        if (t != null) {
-            miniTitle.text = t.title; miniArtist.text = t.artist
-            miniPlay.text = if (PlayerService.playing) "⏸" else "▶"
-            loadArt(t, miniArt, animate = false)
-            npTitle.text = t.title; npArtist.text = t.artist
-            val tags = KB.tagsFor(t.artist, t.title, t.catalogGenre)
-            npTags.text = (listOf(tags.genre) + tags.moods + tags.styles).joinToString("  •  ")
-            npPlay.text = if (PlayerService.playing) "⏸" else "▶"
-            val liked = signals.isLiked(t.key)
-            npLike.text = if (liked) "♥" else "♡"
-            npLike.setTextColor(if (liked) accent else muted)
-            if (lastNpKey != t.key) {
-                lastNpKey = t.key
-                npArt.animate().cancel()
-                npArt.alpha = 0.35f; npArt.scaleX = 0.94f; npArt.scaleY = 0.94f
-                npArt.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(420)
-                    .setInterpolator(DecelerateInterpolator()).start()
-                paintNpBackground(t, artCache[t.key])
-            }
-            loadArt(t, npArt, animate = false)
-            (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
-        }
-        refreshProgress()
+        heart(npLike,t)
+        loadArt(t,miniArt); loadArt(t,npArt)
+        paintNpBackground(t,artCache[t.key])
+        adapter.notifyDataSetChanged()
     }
-
+    private val artCache = android.util.LruCache<String,Bitmap>(32)
+    private val missing = mutableSetOf<String>()
     private fun paintNpBackground(t: Track, bmp: Bitmap?) {
-        val base = Cover.dominant(bmp) ?: Cover.paletteFor("${t.artist}|${t.title}")[0]
+        val base = Cover.dominant(bmp) ?: Cover.paletteFor("${t.artist}|${t.title}|300")[0]
         nowPlaying.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Cover.darken(base, 0.55f), Cover.darken(base, 0.22f), bg))
+            intArrayOf(Cover.darken(base, 0.42f), Cover.darken(base, 0.22f), bg))
     }
 
     private fun loadArt(t: Track, iv: ImageView, animate: Boolean = true) {
@@ -533,7 +559,7 @@ class MainActivity : Activity() {
         if (cached != null) { iv.setImageBitmap(cached); return }
         // کاور پیش‌فرض فوری، هیچ‌وقت جای خالی خاکستری نیست
         iv.setImageBitmap(Cover.placeholder(t.title, t.artist))
-        if (artCache.containsKey(t.key)) return // قبلاً تلاش شده و کاور واقعی ندارد
+        if (t.key in missing) return // قبلاً تلاش شده و کاور واقعی ندارد
         io.execute {
             var bmp: Bitmap? = null
             try {
@@ -544,7 +570,7 @@ class MainActivity : Activity() {
                     URL(t.artworkUrl).openStream().use { BitmapFactory.decodeStream(it) }
                 } else null
             } catch (e: Exception) {}
-            artCache[t.key] = bmp
+            if (bmp == null) handler.post { missing.add(t.key) } else artCache.put(t.key,bmp)
             if (bmp != null) handler.post {
                 if (iv.tag == t.key) {
                     if (animate) {
@@ -555,140 +581,6 @@ class MainActivity : Activity() {
                 }
                 if (PlayerService.current?.key == t.key) paintNpBackground(t, bmp)
             }
-        }
-    }
-
-    private inner class Holder(val row: LinearLayout) {
-        val art: ImageView = row.getChildAt(0) as ImageView
-        val texts = row.getChildAt(1) as LinearLayout
-        val title: TextView = texts.getChildAt(0) as TextView
-        val subtitle: TextView = texts.getChildAt(1) as TextView
-        val reason: TextView = texts.getChildAt(2) as TextView
-        val eq: EqView = row.getChildAt(2) as EqView
-        val like: TextView = row.getChildAt(3) as TextView
-        val download = row.getChildAt(5)
-        val dismiss: TextView = row.getChildAt(4) as TextView
-    }
-
-    private inner class TrackAdapter : BaseAdapter() {
-        override fun getCount() = if (tab == 0) tracks.size else suggestions.size
-        override fun getItem(pos: Int): Any = if (tab == 0) tracks[pos] else suggestions[pos]
-        override fun getItemId(pos: Int) = pos.toLong()
-
-        private fun newRow(): LinearLayout {
-            val row = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                background = round(card, 22, cardStroke)
-                setPadding(dp(14), dp(14), dp(10), dp(14)); elevation = dp(3).toFloat()
-                layoutParams = ViewGroup.MarginLayoutParams(-1, -2)
-            }
-            val art = ImageView(this@MainActivity).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP; roundedClip(this, 16)
-            }
-            row.addView(art, LinearLayout.LayoutParams(dp(62), dp(62)))
-            val texts = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(8), 0)
-            }
-            texts.addView(tv("", 15.5f, Color.WHITE, true).apply {
-                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-            })
-            texts.addView(tv("", 13f, muted).apply {
-                maxLines = 1; setPadding(0, dp(4), 0, 0)
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            })
-            texts.addView(tv("", 12f, accent).apply {
-                maxLines = 1; setPadding(0, dp(4), 0, 0)
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            })
-            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(EqView(), LinearLayout.LayoutParams(dp(22), dp(20)).apply { marginEnd = dp(4) })
-            row.addView(tv("♡", 24f, muted).apply {
-                gravity = Gravity.CENTER; setPadding(dp(10), dp(10), dp(6), dp(10))
-            })
-            row.addView(tv("✕", 17f, muted).apply {
-                gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(10))
-            })
-            row.addView(object : View(this@MainActivity) {
-                private val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                    color = accent
-                    strokeWidth = resources.displayMetrics.density * 1.8f
-                    strokeCap = android.graphics.Paint.Cap.ROUND
-                }
-                override fun onDraw(canvas: android.graphics.Canvas) {
-                    val u = width / 48f
-                    canvas.drawLine(24*u, 14*u, 24*u, 26*u, pen)
-                    canvas.drawLine(19*u, 21*u, 24*u, 26*u, pen)
-                    canvas.drawLine(29*u, 21*u, 24*u, 26*u, pen)
-                    canvas.drawLine(16*u, 31*u, 32*u, 31*u, pen)
-                }
-            }.apply {
-                background = android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(0x3346DE90), null, round(Color.WHITE, 24))
-            }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            return row
-        }
-
-        override fun getView(pos: Int, convertView: View?, parent: ViewGroup?): View {
-            val row = (convertView as? LinearLayout) ?: newRow()
-            val h = (row.tag as? Holder) ?: Holder(row).also { row.tag = it }
-            val track: Track
-            if (tab == 0) {
-                track = tracks[pos]
-                val tags = KB.tagsFor(track.artist, track.title)
-                h.subtitle.text = track.artist
-                h.reason.text = (listOf(tags.genre) + tags.moods.take(1) + tags.styles.take(1))
-                    .joinToString(" • ")
-            } else {
-                val s = suggestions[pos]; track = s.track
-                h.subtitle.text = track.artist
-                h.reason.text = "✦ ${s.reason}"
-            }
-            h.title.text = track.title
-            val isCurrent = PlayerService.current?.key == track.key
-            h.title.setTextColor(if (isCurrent) accent else Color.WHITE)
-            h.eq.active = isCurrent && PlayerService.playing
-            h.eq.visibility = if (isCurrent) View.VISIBLE else View.GONE
-            loadArt(track, h.art)
-
-            val liked = signals.isLiked(track.key)
-            h.like.text = if (liked) "♥" else "♡"
-            h.like.setTextColor(if (liked) accent else muted)
-            h.like.visibility = View.VISIBLE
-            h.dismiss.visibility = if (tab == 1) View.VISIBLE else View.GONE
-            h.download.visibility = h.dismiss.visibility
-            h.download.contentDescription = "دانلود ${track.title} از ${track.artist}"
-            h.download.setOnClickListener {
-                if (tab == 1) SongSearch.show(this@MainActivity, io, track)
-            }
-            h.like.setOnClickListener {
-                signals.setLiked(track.key, !signals.isLiked(track.key))
-                pop(h.like, 1.5f)
-                handler.postDelayed({ notifyDataSetChanged() }, 160)
-            }
-            h.dismiss.setOnClickListener {
-                signals.bump(track.key, "dismiss")
-                val key = track.key
-                row.animate().cancel()
-                row.animate().translationX(-row.width * 0.55f).alpha(0f).setDuration(260)
-                    .setInterpolator(DecelerateInterpolator())
-                    .withEndAction {
-                        suggestions = suggestions.filter { it.track.key != key }
-                        row.translationX = 0f; row.alpha = 1f
-                        notifyDataSetChanged()
-                    }.start()
-            }
-            // ورود پلکانی ردیف‌ها، فقط بار اول برای هر داده
-            val animKey = "$dataVersion:$tab:$pos"
-            if (animKey !in animatedRows && pos < 14) {
-                animatedRows.add(animKey)
-                row.alpha = 0f; row.translationY = dp(26).toFloat()
-                row.animate().alpha(1f).translationY(0f)
-                    .setStartDelay(pos * 45L).setDuration(380)
-                    .setInterpolator(DecelerateInterpolator()).start()
-            } else {
-                row.alpha = 1f; row.translationY = 0f
-            }
-            return row
         }
     }
 }

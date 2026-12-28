@@ -137,6 +137,8 @@ internal object SongSearch {
                 require(name.substringAfterLast('.', "").lowercase() in
                     setOf("mp3", "m4a", "aac", "ogg", "wav", "flac", "opus"))
                 val request = DownloadManager.Request(uri)
+                    .apply { allowScanningByMediaScanner() }
+                    .setMimeType(android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast(".").lowercase()) ?: "audio/mpeg")
                     .setTitle(name)
                     .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
                         "Nava/${System.currentTimeMillis()}-$name")

@@ -48,7 +48,7 @@ object Explore {
                 val k = "${t.artist.lowercase()}|${t.title.lowercase()}"
                 if (k in knownKeys || k in seen || signals.isDismissed(t.key)) continue
                 seen.add(k)
-                val tags = KB.tagsFor(t.artist, t.title, t.catalogGenre)
+                val tags = t.tags
                 var score = 0.0
                 if (tags.genre == topGenre) score += 3
                 if (topMood != null && topMood in tags.moods) score += 2

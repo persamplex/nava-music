@@ -29,7 +29,7 @@ object Cover {
     private val cache = mutableMapOf<String, Bitmap>()
 
     fun paletteFor(seed: String): IntArray =
-        palettes[abs(seed.lowercase().hashCode()) % palettes.size]
+        palettes[(seed.lowercase().hashCode() and Int.MAX_VALUE) % palettes.size]
 
     fun placeholder(title: String, artist: String, size: Int = 300): Bitmap {
         val key = "$artist|$title|$size"
@@ -37,46 +37,29 @@ object Cover {
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val (c1, c2) = paletteFor(key)
-        val seed = abs(key.hashCode())
+        val seed = key.hashCode() and Int.MAX_VALUE
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.shader = LinearGradient(0f, 0f, size.toFloat(), size.toFloat(), c1, c2, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
         paint.shader = null
-        // هاله‌های نرم
-        paint.color = Color.argb(46, 255, 255, 255)
-        c.drawCircle(size * (0.18f + (seed % 40) / 100f), size * 0.16f, size * 0.34f, paint)
-        paint.color = Color.argb(30, 0, 0, 0)
-        c.drawCircle(size * 0.9f, size * 0.95f, size * 0.42f, paint)
-        // موج صدا (بارهای اکولایزر) وسط کاور
-        val bars = 13
-        val bw = size * 0.045f
-        val gap = size * 0.028f
-        val totalW = bars * bw + (bars - 1) * gap
-        var x = (size - totalW) / 2f
-        paint.color = Color.argb(235, 255, 255, 255)
-        for (i in 0 until bars) {
-            val phase = sin((i + 1) * 0.9 + (seed % 7)).toFloat()
-            val h = size * (0.16f + 0.20f * abs(phase))
-            val top = (size - h) / 2f
-            c.drawRoundRect(x, top, x + bw, top + h, bw / 2, bw / 2, paint)
-            x += bw + gap
+        c.save()
+        c.scale(size/300f,size/300f)
+        c.rotate((seed % 140 - 70).toFloat(),150f,150f)
+        paint.color = Color.argb(120,12,8,29)
+        c.drawCircle(196f,126f,121f,paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.6f
+        for (i in 0..46) {
+            paint.color = Color.argb(60 + i*3,255,235,213)
+            val path = Path()
+            path.moveTo(-90f,58f+i*5)
+            path.cubicTo(105f,340f-i*4,174f,-120f+i*8,390f,104f+i*4)
+            c.drawPath(path,paint)
         }
-        // نت موسیقی کوچک گوشه
-        paint.color = Color.argb(200, 255, 255, 255)
-        paint.textSize = size * 0.16f
-        paint.textAlign = Paint.Align.CENTER
-        c.drawText("♪", size * 0.84f, size * 0.24f, paint)
-        // موج پایین
-        val path = Path()
-        path.moveTo(0f, size * 0.92f)
-        for (i in 0..20) {
-            val px = size * i / 20f
-            val py = size * (0.90f + 0.035f * sin(i * 0.8 + seed % 5).toFloat())
-            path.lineTo(px, py)
-        }
-        path.lineTo(size.toFloat(), size.toFloat()); path.lineTo(0f, size.toFloat()); path.close()
-        paint.color = Color.argb(52, 255, 255, 255)
-        c.drawPath(path, paint)
+        paint.style = Paint.Style.FILL
+        paint.color = Color.rgb(255,235,203)
+        c.drawCircle(114f,106f,24f,paint)
+        c.restore()
         if (cache.size > 120) cache.clear()
         cache[key] = bmp
         return bmp

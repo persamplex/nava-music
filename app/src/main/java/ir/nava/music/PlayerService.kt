@@ -64,6 +64,7 @@ class PlayerService : Service() {
             "toggle" -> if (playing) pause() else resume()
             "next" -> next(auto = false)
             "prev" -> prev()
+            "previous_track" -> prev(true)
             "stop" -> { pause(); stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
         }
         return START_STICKY
@@ -132,9 +133,9 @@ class PlayerService : Service() {
         playCurrent()
     }
 
-    private fun prev() {
+    private fun prev(force: Boolean = false) {
         if (queue.isEmpty()) return
-        if (positionMs() > 4000) { seekTo(0); return }
+        if (!force && positionMs() > 4000) { seekTo(0); return }
         recordStay(completed = false)
         index = (index - 1 + queue.size) % queue.size
         playCurrent()

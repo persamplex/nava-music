@@ -12,6 +12,7 @@ data class Track(
     val albumId: Long, val uri: String, val isPreview: Boolean = false,
     val artworkUrl: String? = null, val catalogGenre: String? = null
 ) {
+    val tags by lazy { KB.tagsFor(artist, title, catalogGenre) }
     val key get() = if (isPreview) "pv:${artist.lowercase()}|${title.lowercase()}" else "local:$id"
 }
 
@@ -29,7 +30,7 @@ object KB {
         listOf("shajarian", "شجریان", "alizadeh", "علیزاده", "kalhor", "کلهر", "lotfi", "لطفی", "namjoo", "نامجو") to Tags("سنتی", listOf("آرام", "غمگین/دپ"), listOf("دکلمه")),
         listOf("kiosk", "کیوسک", "o-hum", "اوهام", "127", "radio tehran", "رادیو تهران") to Tags("راک فارسی", listOf("اعتراضی"), listOf("فلو تند")),
         listOf("coldplay", "adele", "ed sheeran", "billie eilish", "lana del rey", "the weeknd") to Tags("پاپ خارجی", listOf("غمگین/دپ", "عاشقانه"), listOf("ملودیک")),
-        listOf("eminem", "drake", "kendrick", "travis scott", "kanye", "jay-z", "lil", "juice wrld", "xxxtentacion") to Tags("رپ خارجی", listOf("گنگ", "انگیزشی"), listOf("ترپ", "فلو تند")),
+        listOf("eminem", "drake", "kendrick", "travis scott", "kanye", "jay-z", "juice wrld", "xxxtentacion") to Tags("رپ خارجی", listOf("گنگ", "انگیزشی"), listOf("ترپ", "فلو تند")),
         listOf("metallica", "linkin park", "imagine dragons", "arctic monkeys", "nirvana", "pink floyd") to Tags("راک خارجی", listOf("اعتراضی", "انگیزشی"), listOf("فلو تند")),
         listOf("avicii", "david guetta", "alan walker", "marshmello", "calvin harris") to Tags("الکترونیک", listOf("شاد"), listOf("ترپ"))
     )
@@ -45,21 +46,78 @@ object KB {
         raw.replace(Regex("^\\s*\\d{1,3}[\\s._-]+"), "").replace("_", " ").trim()
             .ifBlank { "نامشخص" }
 
-    fun tagsFor(artist: String, title: String, catalogGenre: String? = null): Tags {
-        val a = artist.lowercase(); val t = title.lowercase()
-        var base: Tags? = null
-        for ((aliases, tags) in map) if (aliases.any { a.contains(it) || t.contains(it) }) { base = tags; break }
-        val moods = (base?.moods ?: emptyList()).toMutableList()
-        for ((mood, words) in moodWords) if (words.any { t.contains(it) } && mood !in moods) moods.add(0, mood)
-        val genre = base?.genre ?: when {
-            catalogGenre?.contains("Hip", true) == true || catalogGenre?.contains("Rap", true) == true -> "رپ خارجی"
-            catalogGenre?.contains("Pop", true) == true -> "پاپ خارجی"
-            catalogGenre?.contains("Rock", true) == true -> "راک خارجی"
-            catalogGenre?.contains("Dance", true) == true || catalogGenre?.contains("Electronic", true) == true -> "الکترونیک"
-            catalogGenre != null -> catalogGenre
-            else -> "نامشخص"
+    private val punctuation = Regex("""[^\p{L}\p{N}]+""")
+    private fun norm(s: String) = punctuation.replace(s.lowercase().replace('ي','ی')
+        .replace('ك','ک').replace('ۀ','ه').replace('\u200c',' '), " ").trim()
+    private val artists = buildMap {
+        map.forEach { (names, tags) -> names.forEach { put(norm(it), tags) } }
+        fun group(genre: String, names: String) = names.split('|').forEach {
+            put(norm(it), Tags(genre, emptyList(), emptyList()))
         }
-        return Tags(genre, moods.ifEmpty { listOf("آرام") }, base?.styles ?: listOf("ملودیک"))
+        group("رپ فارسی","021kid|021 kid|chvrsi|charsi|چرسی|hoomaan|kagan|کاگان|sadegh|صادق|هیچ کس|یاسر بختیاری|زدبازی|زد بازی|zedbazi|zed bazi|behzad leito|leito|لیتو|کوروش|koorosh|arta|آرتا|sami low|the don|تیک تاک|tik taak|putak|پوتک|رضا پیشرو|pishro|ali sorena|هیپهاپولوژیست|hiphopologist|hich kas|حصین ابلیس|mehrad hidden|saarsoor|sepahr khalse|khalse|ali geramy|quf|shayea|reza khalvat|هیچکس|هیپ هاپولوژیست|شاپور|shapur|neemski|نمسکی|amin ti jay|امین تی جی")
+        group("پاپ فارسی","محسن ابراهیم زاده|محسن ابراهیم‌زاده|mohsen ebrahimzadeh|علیرضا طلیسچی|farzad farzin|فرزاد فرزین|رضا بهرام|reza bahram|سیروان خسروی|sirvan khosravi|زانیار خسروی|ماکان بند|macan band|هوروش بند|hoorosh band|mohsen chavoshi|moein|معین|هایده|hayedeh|مهستی|mahasti|ابی|شادمهر عقیلی|داریوش اقبالی|ahmad solo|بهنام بانی|رضا صادقی")
+        group("سنتی","علیرضا قربانی|alireza ghorbani|شهرام ناظری|shahram nazeri|همایون شجریان|mohammad reza shajarian|کیهان کلهر")
+        group("راک فارسی","کاوه آفاق|kaveh afagh|چارتار|پالت")
+        group("رپ خارجی","kendrick lamar|lil wayne|lil peep|lil uzi vert|tupac|2pac|nas|j cole|playboi carti|future|asap rocky|21 savage|50 cent|snoop dogg|mac miller")
+        group("پاپ خارجی","taylor swift|dua lipa|ariana grande|selena gomez|justin bieber|rihanna|bruno mars|sia|lady gaga|sabrina carpenter|olivia rodrigo|michael jackson")
+        group("راک خارجی","radiohead|queen|the beatles|the neighbourhood|muse|the rolling stones|led zeppelin|coldplay")
+        group("متال","metallica|slipknot|iron maiden|black sabbath|system of a down|rammstein")
+        group("الکترونیک","daft punk|tiesto|martin garrix|deadmau5|skrillex|kygo")
+        group("جاز","miles davis|john coltrane|louis armstrong")
+        group("کلاسیک","bach|mozart|beethoven|chopin|vivaldi")
+    }
+    private val id3 = mapOf(0 to "Blues",1 to "Classic Rock",2 to "Country",3 to "Dance",
+        4 to "Disco",5 to "Funk",6 to "Grunge",7 to "Hip Hop",8 to "Jazz",9 to "Metal",
+        10 to "New Age",11 to "Oldies",12 to "Other",13 to "Pop",14 to "R&B",15 to "Rap",
+        16 to "Reggae",17 to "Rock",18 to "Techno",24 to "Soundtrack",32 to "Classical",
+        36 to "Game",38 to "Gospel",40 to "Alternative Rock",52 to "Electronic",80 to "Folk")
+    private val genreWords = linkedMapOf(
+        "کی‌پاپ" to "k pop|kpop", "متال" to "metal|heavy metal|متال",
+        "آر اند بی" to "r b|rnb|rhythm and blues|آر اند بی",
+        "رپ" to "hip hop|hiphop|rap|trap|drill|رپ|هیپ هاپ|هیپهاپ|ترپ|دریل",
+        "الکترونیک" to "electronic|electronica|edm|house|techno|trance|dubstep|dance|الکترونیک|تکنو",
+        "راک" to "rock|grunge|punk|راک", "جاز" to "jazz|جاز", "بلوز" to "blues|بلوز",
+        "سنتی" to "سنتی|اصیل|persian traditional|traditional persian",
+        "کلاسیک" to "classical|کلاسیک", "موسیقی فیلم" to "soundtrack|ost|موسیقی فیلم",
+        "محلی" to "folk|folklore|محلی", "پاپ" to "pop|پاپ",
+        "کانتری" to "country", "رگی" to "reggae", "لاتین" to "latin|reggaeton",
+        "لوفای" to "lo fi|lofi", "بی‌کلام" to "instrumental|بی کلام")
+    private val splitArtists = Regex("""(?i)\s*(?:[,،;&/+]|(?:\s+(?:ft|feat|featuring|x|و)\.?\s+))\s*""")
+    private fun artistTags(raw: String): Tags? {
+        val key = norm(raw)
+        artists[key]?.let { return it }
+        return splitArtists.split(raw).firstNotNullOfOrNull { part ->
+            val n = norm(part)
+            artists[n] ?: artists[n.substringAfterLast(' ')].takeIf { n.substringAfterLast(' ') in
+                setOf("شجریان","shajarian","chavoshi","yeganeh","سورنا","پیشرو","شادمهر","shadmehr","تتلو") }
+        }
+    }
+
+    fun tagsFor(artist: String, title: String, catalogGenre: String? = null): Tags {
+        val base = artistTags(artist) ?: title.split(" - "," – ").takeIf { it.size > 1 }
+            ?.firstNotNullOfOrNull { artistTags(it) }
+        val raw = catalogGenre.orEmpty().trim()
+        val value = norm(id3[raw.trim('(',')').toIntOrNull()] ?: raw)
+        val valid = value.isNotBlank() && value !in setOf("other","unknown","music","general","نامشخص","سایر","world","persian","default") &&
+            value.any { it.isLetter() } && value.length < 48 && !raw.contains("http",true)
+        fun category(s: String) = genreWords.entries.firstOrNull { (_, words) ->
+            words.split('|').any { " $s ".contains(" $it ") }
+        }?.key
+        val hint = if (valid) category(value) else null
+        val genre = when {
+            hint in listOf("رپ","راک","پاپ") -> when {
+                "persian" in value || "فارسی" in value || "iranian" in value -> "$hint فارسی"
+                base?.genre?.startsWith("$hint ") == true -> base.genre
+                else -> hint!!
+            }
+            hint != null -> hint
+            valid -> base?.genre ?: raw
+            base != null -> base.genre
+            else -> category(norm(title)) ?: "نامشخص"
+        }
+        val words = " " + norm(title) + " "
+        val moods = moodWords.filterValues { keys -> keys.any { " $it " in words } }.keys.toList()
+        return Tags(genre, moods, if (genre == base?.genre) base.styles else emptyList())
     }
 
     fun similarArtists(genre: String): List<String> = when (genre) {
@@ -123,7 +181,7 @@ fun buildProfile(tracks: List<Track>, signals: Signals): Profile {
     val g = mutableMapOf<String, Double>(); val m = mutableMapOf<String, Double>()
     val s = mutableMapOf<String, Double>(); val a = mutableMapOf<String, Double>()
     for (t in tracks) {
-        val w = signals.weight(t); val tags = KB.tagsFor(t.artist, t.title, t.catalogGenre)
+        val w = signals.weight(t); val tags = t.tags
         if (tags.genre != "نامشخص") g[tags.genre] = (g[tags.genre] ?: 0.0) + w
         tags.moods.forEachIndexed { i, mood -> m[mood] = (m[mood] ?: 0.0) + w / (i + 1) }
         tags.styles.forEach { st -> s[st] = (s[st] ?: 0.0) + w }
