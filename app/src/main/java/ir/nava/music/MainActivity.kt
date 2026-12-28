@@ -240,17 +240,7 @@ class MainActivity : Activity() {
         val main = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(40), dp(22), dp(6))
-            addView(LinearLayout(this@MainActivity).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(tv("نوا ♪", 32f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
-                addView(tv("↓  دانلود آهنگ", 14f, Color.BLACK, true).apply {
-                    background = round(accent, 24)
-                    gravity = Gravity.CENTER
-                    minHeight = dp(48)
-                    setPadding(dp(16), 0, dp(16), 0)
-                    setOnClickListener { SongSearch.show(this@MainActivity, io) }
-                })
-            })
+            addView(tv("نوا ♪", 32f, Color.WHITE, true))
             tasteText = tv("…", 13.5f, muted).apply { setPadding(0, dp(6), 0, 0) }
             addView(tasteText)
             chipsRow = LinearLayout(this@MainActivity).apply {
@@ -576,6 +566,7 @@ class MainActivity : Activity() {
         val reason: TextView = texts.getChildAt(2) as TextView
         val eq: EqView = row.getChildAt(2) as EqView
         val like: TextView = row.getChildAt(3) as TextView
+        val download = row.getChildAt(5)
         val dismiss: TextView = row.getChildAt(4) as TextView
     }
 
@@ -617,6 +608,23 @@ class MainActivity : Activity() {
             row.addView(tv("✕", 17f, muted).apply {
                 gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(10))
             })
+            row.addView(object : View(this@MainActivity) {
+                private val pen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accent
+                    strokeWidth = resources.displayMetrics.density * 1.8f
+                    strokeCap = android.graphics.Paint.Cap.ROUND
+                }
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    val u = width / 48f
+                    canvas.drawLine(24*u, 14*u, 24*u, 26*u, pen)
+                    canvas.drawLine(19*u, 21*u, 24*u, 26*u, pen)
+                    canvas.drawLine(29*u, 21*u, 24*u, 26*u, pen)
+                    canvas.drawLine(16*u, 31*u, 32*u, 31*u, pen)
+                }
+            }.apply {
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x3346DE90), null, round(Color.WHITE, 24))
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
             return row
         }
 
@@ -647,6 +655,11 @@ class MainActivity : Activity() {
             h.like.setTextColor(if (liked) accent else muted)
             h.like.visibility = View.VISIBLE
             h.dismiss.visibility = if (tab == 1) View.VISIBLE else View.GONE
+            h.download.visibility = h.dismiss.visibility
+            h.download.contentDescription = "دانلود ${track.title} از ${track.artist}"
+            h.download.setOnClickListener {
+                if (tab == 1) SongSearch.show(this@MainActivity, io, track)
+            }
             h.like.setOnClickListener {
                 signals.setLiked(track.key, !signals.isLiked(track.key))
                 pop(h.like, 1.5f)

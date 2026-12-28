@@ -7,8 +7,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.view.View
-import android.view.inputmethod.EditorInfo
 import android.widget.*
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -19,11 +17,31 @@ import java.util.concurrent.Executor
 internal object SongSearch {
     private const val BASE = "https://music.saow.dpdns.org/api/v1"
     data class Song(val title: String, val filename: String, val link: String)
-    data class Result(val message: String, val songs: List<Song> = emptyList())
+    data class Result(val message: String, val songs: List<Song> = emptyList(), val retry: Boolean = false)
 
     fun normalize(input: String) = input.trim().replace(Regex("[\\s\\p{Z}]+"), " ")
         .map { if (it in '۰'..'۹' || it in '٠'..'٩') it.digitToInt().digitToChar() else it }
         .joinToString("")
+
+    fun variants(title: String, artist: String): List<String> {
+        val original = normalize(title)
+        val name = normalize(artist).takeUnless { it == "نامشخص" }.orEmpty()
+        val plain = original.replace('ي', 'ی').replace('ك', 'ک').replace('\u200c', ' ')
+            .removePrefix(if (name.isEmpty()) "" else "$name - ")
+            .replace(Regex("""\([^)]*\)|\[[^]]*]"""), " ")
+            .replace(Regex("""(?i)\s+(?:feat(?:uring)?|ft)\.?\s+.*| +[-–—] +.*"""), "")
+            .trim().ifBlank { original }
+        val clean = normalize(plain.replace(Regex("""[^\p{L}\p{N}]+"""), " ")).ifEmpty { plain }
+        val spaced = clean.replace(Regex("""(\p{L})(\p{N})|(\p{N})(\p{L})""")) {
+            it.value.first() + " " + it.value.last()
+        }
+        val choices = mutableListOf(original, plain, clean, spaced)
+        if (name.isNotEmpty()) choices.add("$name $spaced")
+        choices.add(clean.replace(" ", ""))
+        if (name.isNotEmpty()) choices.add("$spaced $name")
+        return choices.map(::normalize).filter { it.codePointCount(0, it.length) in 1..150 }
+            .distinctBy { it.lowercase() }.take(4)
+    }
 
     fun parse(body: String): Result {
         val json = JSONObject(body)
@@ -39,9 +57,9 @@ internal object SongSearch {
             songs.isNotEmpty() -> "برای دانلود، نسخهٔ موردنظر را انتخاب کن"
             rows.length() > 0 -> "لینک معتبر پیدا نشد"
             json.getString("status") == "partial" -> "جست‌وجو کامل نشد. کمی بعد دوباره تلاش کن"
-            else -> "نتیجهٔ تأییدشده‌ای پیدا نشد. عنوان دیگری امتحان کن"
+            else -> "برای این آهنگ لینک تأییدشده‌ای پیدا نشد"
         }
-        return Result(message, songs)
+        return Result(message, songs, rows.length() == 0 && json.getString("status") == "no_confirmed_match")
     }
 
     private fun search(q: String): Result {
@@ -62,58 +80,51 @@ internal object SongSearch {
         }
     }
 
-    fun show(activity: Activity, executor: Executor) {
-        val pad = (20 * activity.resources.displayMetrics.density).toInt()
-        val panel = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(pad, pad / 2, pad, 0)
+    fun show(activity: Activity, executor: Executor, track: Track) {
+        val queries = variants(track.title, track.artist)
+        if (queries.isEmpty() || track.title.isBlank()) {
+            Toast.makeText(activity, "عنوان آهنگ برای جست‌وجو معتبر نیست", Toast.LENGTH_SHORT).show()
+            return
         }
-        val query = EditText(activity).apply {
-            hint = "عنوان آهنگ"
-            setSingleLine()
-            imeOptions = EditorInfo.IME_ACTION_SEARCH
-        }
-        val submit = Button(activity).apply { text = "جست‌وجو" }
-        val status = TextView(activity).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-        val results = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        listOf(query, submit, status, results).forEach { panel.addView(it) }
-        val dialog = AlertDialog.Builder(activity).setTitle("دانلود آهنگ")
-            .setView(ScrollView(activity).apply { addView(panel) })
-            .setNegativeButton("بستن", null).show()
-        submit.setOnClickListener {
-            val q = normalize(query.text.toString())
-            results.removeAllViews()
-            if (q.codePointCount(0, q.length) !in 1..150) {
-                status.text = "عنوان باید بین ۱ تا ۱۵۰ نویسه باشد"
-                return@setOnClickListener
-            }
-            submit.isEnabled = false
-            query.isEnabled = false
-            status.text = "در حال جست‌وجو…"
-            executor.execute {
-                val result = try { search(q) } catch (_: Exception) {
-                    Result("جست‌وجو انجام نشد. اتصال اینترنت را بررسی کن")
-                }
-                activity.runOnUiThread {
-                    if (!dialog.isShowing || activity.isDestroyed || activity.isFinishing) return@runOnUiThread
-                    submit.isEnabled = true
-                    query.isEnabled = true
-                    status.text = result.message
-                    result.songs.forEach { song ->
-                        results.addView(Button(activity).apply {
-                            isAllCaps = false
-                            text = "${song.title}\n${song.filename}"
-                            setOnClickListener {
-                                if (download(activity, song)) dialog.dismiss()
-                            }
-                        })
+        val loading = AlertDialog.Builder(activity)
+            .setTitle(track.title)
+            .setMessage("در حال پیدا کردن لینک دانلود…")
+            .setNegativeButton("لغو", null).show()
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean()
+        loading.setOnDismissListener { cancelled.set(true) }
+        executor.execute {
+            var attempt = 0
+            val result = try {
+                var response = search(queries.first())
+                while (response.retry && attempt < queries.lastIndex) {
+                    if (cancelled.get()) return@execute
+                    val next = queries[++attempt]
+                    activity.runOnUiThread {
+                        if (loading.isShowing) loading.setMessage("جست‌وجو با عنوان «$next»…")
                     }
+                    response = search(next)
+                }
+                response
+            } catch (_: Exception) {
+                Result("جست‌وجو انجام نشد. اتصال اینترنت را بررسی کن")
+            }
+            activity.runOnUiThread {
+                if (!loading.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                loading.dismiss()
+                val songs = result.songs
+                when {
+                    songs.isEmpty() -> Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+                    attempt == 0 && songs.size == 1 && track.artist.isNotBlank() &&
+                        (songs.first().filename + " " + songs.first().title).contains(track.artist, true) ->
+                        download(activity, songs.first())
+                    else -> AlertDialog.Builder(activity)
+                        .setTitle("دانلود ${track.title} • ${track.artist}")
+                        .setItems(songs.map { "${it.title}\n${it.filename}" }.toTypedArray()) { _, index ->
+                            download(activity, songs[index])
+                        }
+                        .setNegativeButton("لغو", null).show()
                 }
             }
-        }
-        query.setOnEditorActionListener { _, action, _ ->
-            action == EditorInfo.IME_ACTION_SEARCH && submit.isEnabled && submit.performClick()
         }
     }
 
