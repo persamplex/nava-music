@@ -240,7 +240,17 @@ class MainActivity : Activity() {
         val main = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(40), dp(22), dp(6))
-            addView(tv("نوا ♪", 32f, Color.WHITE, true))
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(tv("نوا ♪", 32f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(tv("↓  دانلود آهنگ", 14f, Color.BLACK, true).apply {
+                    background = round(accent, 24)
+                    gravity = Gravity.CENTER
+                    minHeight = dp(48)
+                    setPadding(dp(16), 0, dp(16), 0)
+                    setOnClickListener { SongSearch.show(this@MainActivity, io) }
+                })
+            })
             tasteText = tv("…", 13.5f, muted).apply { setPadding(0, dp(6), 0, 0) }
             addView(tasteText)
             chipsRow = LinearLayout(this@MainActivity).apply {

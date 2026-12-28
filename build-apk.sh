@@ -5,7 +5,11 @@ export PATH=$JAVA_HOME/bin:$PATH
 SDK=$HOME/workspace/android-tools/sdk
 BT=$SDK/build-tools/34.0.0
 AJ=$SDK/platforms/android-34/android.jar
-PROJ=$HOME/workspace/projects/nava-android
+PROJ=$(cd "$(dirname "$0")" && pwd)
+if [ ! -s "$PROJ/debug.keystore" ]; then
+  echo "Missing original Nava debug.keystore. Refusing to generate a replacement." >&2
+  exit 1
+fi
 OUT=$PROJ/build-manual
 rm -rf $OUT; mkdir -p $OUT/classes $OUT/dex $OUT/gen
 # resources + manifest
@@ -21,11 +25,6 @@ $BT/d8 --lib $AJ --min-api 26 --output $OUT/dex \
   $HOME/workspace/android-tools/kotlinc/lib/kotlin-stdlib.jar
 cd $OUT && cp base.apk unsigned.apk && zip -q unsigned.apk -j dex/classes.dex
 $BT/zipalign -f 4 unsigned.apk aligned.apk
-if [ ! -f $PROJ/debug.keystore ]; then
-  keytool -genkeypair -keystore $PROJ/debug.keystore -storepass android -keypass android \
-    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1
-fi
 mkdir -p $HOME/workspace/your_files/nava-music
 $BT/apksigner sign --ks $PROJ/debug.keystore --ks-pass pass:android --key-pass pass:android \
   --out $HOME/workspace/your_files/nava-music/nava-music.apk aligned.apk
