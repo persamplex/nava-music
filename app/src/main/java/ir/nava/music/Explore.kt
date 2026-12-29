@@ -8,17 +8,81 @@ import java.net.URLEncoder
 data class Suggestion(val track: Track, val reason: String, val score: Double)
 
 object Explore {
+    // in-memory catalog cache: same term never fetched twice within TTL
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<Track>>>()
+    @Volatile var cacheHits = 0; @Volatile var cacheMisses = 0
+    @Volatile var lastFetchMs = 0L
+    private const val CACHE_TTL_MS = 15 * 60_000L
+    @Volatile var sourceStats: Map<String, String> = emptyMap()
     internal fun search(term: String, limit: Int = 25, metadataOnly: Boolean = false, artistsOnly: Boolean = false): List<Track> {
+        if (!metadataOnly && !artistsOnly) return searchMulti(term, limit)
+        return searchItunes(term, limit, metadataOnly, artistsOnly)
+    }
+    /** Parallel race iTunes + Deezer (legal preview catalogs), merge/dedupe. */
+    private fun searchMulti(term: String, limit: Int): List<Track> {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        val t0 = System.currentTimeMillis()
+        try {
+            val f1 = pool.submit<List<Track>> { runCatching { searchItunes(term, limit, false, false) }.getOrDefault(emptyList()) }
+            val f2 = pool.submit<List<Track>> { runCatching { searchDeezer(term, limit) }.getOrDefault(emptyList()) }
+            val a = runCatching { f1.get(9, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList())
+            val b = runCatching { f2.get(9, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList())
+            sourceStats = mapOf("itunes" to a.size.toString(), "deezer" to b.size.toString(),
+                "ms" to (System.currentTimeMillis() - t0).toString())
+            val seen = mutableSetOf<String>(); val out = mutableListOf<Track>()
+            // interleave, prefer entries with preview+cover (both sources qualify)
+            for (i in 0 until maxOf(a.size, b.size)) {
+                for (t in listOfNotNull(a.getOrNull(i), b.getOrNull(i))) {
+                    val k = ArtistNames.primary(t.artist) + "|" + t.title.lowercase().trim()
+                    if (seen.add(k)) out.add(t)
+                }
+            }
+            return out
+        } finally { pool.shutdown() }
+    }
+    private fun searchDeezer(term: String, limit: Int): List<Track> {
+        val url = "https://api.deezer.com/search?limit=$limit&q=" + URLEncoder.encode(term, "UTF-8")
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = 6000; conn.readTimeout = 8000
+        conn.setRequestProperty("User-Agent", "Nava/2.8")
+        val text = try { conn.inputStream.bufferedReader().use { it.readText() } }
+            finally { conn.disconnect() }
+        val data = JSONObject(text).optJSONArray("data") ?: return emptyList()
+        val out = mutableListOf<Track>()
+        for (i in 0 until data.length()) {
+            val r = data.getJSONObject(i)
+            val preview = r.optString("preview"); if (preview.isBlank()) continue
+            val album = r.optJSONObject("album")
+            out.add(Track(id = r.optLong("id"), title = r.optString("title", "نامشخص"),
+                artist = KB.cleanArtist(r.optJSONObject("artist")?.optString("name", "نامشخص") ?: "نامشخص"),
+                album = album?.optString("title", "") ?: "",
+                durationMs = r.optLong("duration", 30) * 1000,
+                dateAddedSec = 0, dateModifiedSec = 0, albumId = 0, uri = preview, isPreview = true,
+                artworkUrl = album?.optString("cover_medium")?.takeIf { it.isNotBlank() },
+                catalogGenre = null))
+        }
+        return out
+    }
+    private fun searchItunes(term: String, limit: Int = 25, metadataOnly: Boolean = false, artistsOnly: Boolean = false): List<Track> {
         val entity = if (artistsOnly) "musicArtist" else "song"
         val url = "https://itunes.apple.com/search?media=music&entity=$entity&limit=$limit&term=" +
             URLEncoder.encode(term, "UTF-8")
+        val cacheKey = "$entity|$limit|${term.lowercase().trim()}"
+        cache[cacheKey]?.let { (at, hit) ->
+            if (System.currentTimeMillis() - at < CACHE_TTL_MS) { cacheHits++; return hit }
+        }
+        cacheMisses++
+        val fetchStart = System.currentTimeMillis()
         LookupPacer.apple.acquire(!metadataOnly)
         val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 12000; conn.readTimeout = 12000
-        conn.setRequestProperty("User-Agent", "Nava/2.3")
+        conn.connectTimeout = 6000; conn.readTimeout = 8000
+        conn.setRequestProperty("User-Agent", "Nava/2.7")
+        conn.setRequestProperty("Accept-Encoding", "gzip")
         val text = try {
             if (conn.responseCode == 429) LookupPacer.apple.throttle(conn.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L)
-            conn.inputStream.bufferedReader().use { it.readText() }
+            val raw = if (conn.contentEncoding?.contains("gzip") == true)
+                java.util.zip.GZIPInputStream(conn.inputStream) else conn.inputStream
+            raw.bufferedReader().use { it.readText() }
         } finally { conn.disconnect() }
         val results = JSONObject(text).optJSONArray("results") ?: return emptyList()
         val out = mutableListOf<Track>()
@@ -30,10 +94,13 @@ object Explore {
                 artist = KB.cleanArtist(r.optString("artistName", "نامشخص")),
                 album = r.optString("collectionName", ""), durationMs = r.optLong("trackTimeMillis", 30000),
                 dateAddedSec = 0, dateModifiedSec = 0, albumId = 0, uri = preview, isPreview = true,
-                artworkUrl = r.optString("artworkUrl100").replace("100x100", "600x600"),
+                artworkUrl = r.optString("artworkUrl100").replace("100x100", "300x300"),
                 catalogGenre = r.optString("primaryGenreName")
             ))
         }
+        lastFetchMs = System.currentTimeMillis() - fetchStart
+        if (out.isNotEmpty()) cache[cacheKey] = System.currentTimeMillis() to out
+        if (cache.size > 120) cache.entries.minByOrNull { it.value.first }?.let { cache.remove(it.key) }
         return out
     }
 
@@ -191,7 +258,7 @@ object Explore {
                 if (next.track.key in recent && picks.firstOrNull()?.track?.key?.let { it !in recent } == true) break
                 picks.add(next)
                 history.addLast(credits.remove(key)!!)
-                if (history.size > 18) history.removeFirst()
+                if (history.size > 40) history.removeFirst()
                 pool.remove(key)
             }
             return picks

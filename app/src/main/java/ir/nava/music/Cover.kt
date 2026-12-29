@@ -80,7 +80,11 @@ object Cover {
     }
 
     /** Heavy blur for the now-playing background: tiny downscale + box passes. */
+    private val blurCache = android.util.LruCache<Int, Bitmap>(24)
     fun blurred(bmp: Bitmap): Bitmap {
+        if (bmp.isRecycled) return placeholder("نوا", "")
+        val key = bmp.generationId
+        blurCache[key]?.let { if (!it.isRecycled) return it }
         val small = Bitmap.createScaledBitmap(bmp, 48, 48, true)
         var cur = small
         repeat(3) {
@@ -96,6 +100,7 @@ object Cover {
             }
             cur = next
         }
+        blurCache.put(key, cur)
         return cur
     }
 

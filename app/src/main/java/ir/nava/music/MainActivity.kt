@@ -199,10 +199,14 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("nava_pending_dl", MODE_PRIVATE)
         val arr = try { JSONArray(prefs.getString("q", "[]")) } catch (e: Exception) { JSONArray() }
         if (arr.length() == 0) return
-        val o = arr.optJSONObject(0) ?: return
-        arr.remove(0)
-        prefs.edit().putString("q", arr.toString()).apply()
-        if (System.currentTimeMillis() - o.optLong("at", 0L) > 2 * 3600_000L) return
+        // process the most recent pending entry; drop stale ones, never lose taste
+        var o: org.json.JSONObject? = null
+        for (i in arr.length() - 1 downTo 0) {
+            val cand = arr.optJSONObject(i) ?: continue
+            if (System.currentTimeMillis() - cand.optLong("at", 0L) <= 24 * 3600_000L) { o = cand; break }
+        }
+        prefs.edit().putString("q", "[]").apply()
+        if (o == null) return
         fun list(k: String): List<String> {
             val a = o.optJSONArray(k) ?: return emptyList()
             return (0 until a.length()).map { a.optString(it) }
@@ -490,18 +494,33 @@ class MainActivity : Activity() {
             val library = KnownSongs(known)
             var requests = 0
             var ended = false
-            while (session.available(avoid) < 10 && requests < 4) {
-                if (version != feedVersion) return@execute
-                val term = session.nextTerm()
-                if (term == null) { ended = true; break }
-                try {
-                    session.add(Explore.search(term,75),library,signals)
-                } catch (_: Exception) {
-                    session.retry(term)
-                    break
+            val fetchStart = System.currentTimeMillis()
+            val hitsBefore = Explore.cacheHits
+            // parallel bounded fetch: up to 3 catalog searches at once
+            // (was sequential with 3.2s pacing = 12s+ per page)
+            val pool = Executors.newFixedThreadPool(3)
+            try {
+                while (session.available(avoid) < 10 && requests < 6) {
+                    if (version != feedVersion) return@execute
+                    val batch = mutableListOf<String>()
+                    while (batch.size < 3 && requests + batch.size < 6) {
+                        val term = session.nextTerm() ?: break
+                        if (term !in batch) batch.add(term)
+                    }
+                    if (batch.isEmpty()) { ended = true; break }
+                    val futures = batch.map { term ->
+                        pool.submit<List<Track>> { Explore.search(term, 50) }
+                    }
+                    var failed = false
+                    futures.forEachIndexed { i, f ->
+                        try { session.add(f.get(), library, signals) }
+                        catch (_: Exception) { session.retry(batch[i]); failed = true }
+                    }
+                    requests += batch.size
+                    if (failed && session.available(avoid) == 0) break
                 }
-                requests++
-            }
+            } finally { pool.shutdown() }
+            val fetchMs = System.currentTimeMillis() - fetchStart
             if (version != feedVersion) return@execute
             val page = session.page(avoid)
             handler.post {
@@ -534,7 +553,8 @@ class MainActivity : Activity() {
                     .put("downloadsInTaste", signals.downloaded().size)
                     .put("rejected", JSONObject(session.rejected as Map<*,*>))
                     .put("rejectedTotal", session.rejected.values.sum())
-                    .put("ended", ended))
+                    .put("ended", ended).put("fetchMs", fetchMs).put("requests", requests)
+                    .put("cacheHits", Explore.cacheHits - hitsBefore).put("sources", JSONObject(Explore.sourceStats as Map<*,*>)))
                 Telemetry.flush()
                 exhausted = ended && next.isEmpty()
                 feedError = next.isEmpty() && !ended
@@ -652,6 +672,9 @@ class MainActivity : Activity() {
                 if (item != null && !item.isPreview) { confirmDelete(item); true } else false
             }
             setOnItemClickListener { _,_,index,_ ->
+                val nowClick = System.currentTimeMillis()
+                if (nowClick - lastItemClickAt < 400) return@setOnItemClickListener
+                lastItemClickAt = nowClick
                 if (index !in this@MainActivity.adapter.items.indices) return@setOnItemClickListener
                 PlayerService.queue = this@MainActivity.adapter.items
                 startService(Intent(context,PlayerService::class.java).setAction("play_at").putExtra("i",index))
@@ -730,6 +753,8 @@ class MainActivity : Activity() {
         }
     }
     private var lastTab = -1
+    private var lastItemClickAt = 0L
+    private var shownErrorKey: String? = null
     private fun render(reset: Boolean = false) {
         heading.text = if (tab == 0) "کتابخانه" else "برای تو"
         nav.forEachIndexed { index, (g,t) ->
@@ -799,6 +824,10 @@ class MainActivity : Activity() {
             g.setOnClickListener {
                 val now = if (signals.rating(t.key) == value) 0 else value
                 signals.setRating(t.key, now)
+                // animated fill/unfill pop
+                g.animate().cancel(); g.scaleX = 0.6f; g.scaleY = 0.6f
+                g.animate().scaleX(1.25f).scaleY(1.25f).setDuration(140)
+                    .withEndAction { g.animate().scaleX(1f).scaleY(1f).setDuration(120).start() }.start()
                 if (value < 0) signals.bumpArtistDislike(t.artist, if (now < 0) 1.0 else -1.0)
                 Telemetry.log(when (now) { 1 -> "like"; -1 -> "dislike"; else -> "unrate" },
                     Telemetry.track(t))
@@ -833,7 +862,7 @@ class MainActivity : Activity() {
             setPadding(dp(8),dp(10),dp(18),dp(10))
             put(cover,56,56); space(12)
             put(row(true).apply { put(title,-1); space(3); put(artist,-1) },0,-2,1f)
-            space(6); put(row(true).apply { gravity = Gravity.CENTER; put(time); put(lookup) }); put(download,42,48); put(like,42,48); put(dislike,42,48); put(close,38,48)
+            space(6); put(row(true).apply { gravity = Gravity.CENTER; put(time); put(lookup) }); put(download,42,48); put(like,42,48); put(close,38,48)
         }
     }
     private inner class Songs : BaseAdapter() {
@@ -877,7 +906,10 @@ class MainActivity : Activity() {
                 Telemetry.log("dismiss", Telemetry.track(t))
                 suggestions = suggestions.filterNot { it.track.key == t.key }; render()
             }
-            ratingButtons(r.like,r.dislike,t)
+            // library: pretty like only (animated fill/unfill, for playlists)
+            // explore list: no like/dislike icons at all
+            r.like.visibility = if (t.isPreview) View.GONE else View.VISIBLE
+            if (!t.isPreview) ratingButtons(r.like,r.dislike,t)
             loadArt(t,r.cover)
             return r
         }
@@ -1091,6 +1123,11 @@ class MainActivity : Activity() {
         listOf(miniPlay,npPlay).forEach {
             if(PlayerService.playing) it.set("pause",it.ink,"مکث") else it.set("play",it.ink,"پخش")
         }
+        val err = PlayerService.errorMessage
+        if (err != null && PlayerService.errorKey == t.key && shownErrorKey != t.key) {
+            shownErrorKey = t.key; toast(err)
+        }
+        if (PlayerService.loading) tasteText.text = "در حال بارگذاری پیش‌نمایش…"
         ratingButtons(npLike,npDislike,t)
         enterCover(t)
         loadArt(t,miniArt); loadArt(t,npArt,false)
@@ -1133,11 +1170,12 @@ class MainActivity : Activity() {
             val coverStart = System.currentTimeMillis()
             var bmp: Bitmap? = null
             try {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
                 bmp = if (!t.isPreview && t.albumId > 0) {
                     val uri = Uri.parse("content://media/external/audio/albumart/${t.albumId}")
-                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                 } else if (t.artworkUrl != null) {
-                    URL(t.artworkUrl).openStream().use { BitmapFactory.decodeStream(it) }
+                    URL(t.artworkUrl).openStream().use { BitmapFactory.decodeStream(it, null, opts) }
                 } else null
             } catch (e: Exception) {}
             coverLoads++; coverMs += System.currentTimeMillis() - coverStart

@@ -23,6 +23,9 @@ class PlayerService : Service() {
         var queue: List<Track> = emptyList()
         var index: Int = -1
         var playing = false
+        var loading = false
+        var errorMessage: String? = null
+        var errorKey: String? = null
         var shuffle = false
         var repeatOne = false
         var listener: (() -> Unit)? = null
@@ -44,9 +47,9 @@ class PlayerService : Service() {
                 listener?.invoke()
             }
         }
-        fun positionMs(): Int = try { instance?.player?.currentPosition ?: 0 } catch (e: Exception) { 0 }
-        fun durationMs(): Int = try { instance?.player?.duration ?: 0 } catch (e: Exception) { 0 }
-        fun seekTo(ms: Int) { try { instance?.player?.seekTo(ms) } catch (e: Exception) {} }
+        fun positionMs(): Int = try { if (loading) 0 else instance?.player?.currentPosition ?: 0 } catch (e: Exception) { 0 }
+        fun durationMs(): Int = try { if (loading) 0 else (instance?.player?.duration ?: 0).coerceAtLeast(0) } catch (e: Exception) { 0 }
+        fun seekTo(ms: Int) { try { if (!loading && playing) instance?.player?.seekTo(ms) } catch (e: Exception) {} }
     }
 
     private var player: MediaPlayer? = null
@@ -56,6 +59,9 @@ class PlayerService : Service() {
     private var consecutiveFailures = 0
     private var lastKey: String? = null
     private var lastEndAt = 0L
+    private var generation = 0
+    private var lastPlayAt = 0L
+    private var lastToggleAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -79,8 +85,17 @@ class PlayerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            "play_at" -> { index = intent.getIntExtra("i", 0); playCurrent() }
-            "toggle" -> if (playing) pause() else resume()
+            "play_at" -> {
+                val now = System.currentTimeMillis(); val target = intent.getIntExtra("i", 0)
+                if (now - lastPlayAt < 350 && target == index && (playing || loading)) return START_STICKY
+                lastPlayAt = now; index = target; playCurrent()
+            }
+            "toggle" -> {
+                val now = System.currentTimeMillis()
+                if (now - lastToggleAt < 300) return START_STICKY
+                lastToggleAt = now
+                if (playing) pause() else if (!loading) resume()
+            }
             "next" -> next(auto = false)
             "prev" -> prev()
             "previous_track" -> prev(true)
@@ -105,12 +120,15 @@ class PlayerService : Service() {
 
     private fun playCurrent() {
         val t = current ?: return
+        val gen = ++generation
+        errorMessage = null; errorKey = null; loading = true
         // validate preview URL before touching MediaPlayer (error -38 loop guard)
         if (t.isPreview && (t.uri.isBlank() || !t.uri.startsWith("http"))) {
             if (failedKeys.add(t.key)) Telemetry.log("preview_result", Telemetry.track(t)
                 .put("ok", false).put("errorCategory", "bad_preview_url"))
-            if (++consecutiveFailures < 3 && queue.size > 1) { index = (index + 1) % queue.size; playCurrent() }
-            else { playing = false; update() }
+            playing = false; loading = false
+            errorKey = t.key; errorMessage = "پیش‌نمایش این آهنگ پخش نشد"
+            update()
             return
         }
         val sig = signals
@@ -124,19 +142,26 @@ class PlayerService : Service() {
         }
         lastKey = t.key
         try {
-            player?.release()
+            player?.apply {
+                setOnPreparedListener(null); setOnCompletionListener(null); setOnErrorListener(null)
+                try { reset() } catch (e: Exception) {}
+                release()
+            }
             player = MediaPlayer().apply {
                 setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setDataSource(applicationContext, Uri.parse(t.uri))
                 setOnPreparedListener {
-                    consecutiveFailures = 0
+                    if (gen != generation) { try { it.release() } catch (e: Exception) {}; return@setOnPreparedListener }
+                    loading = false; consecutiveFailures = 0
                     it.start(); playing = true; startedAt = System.currentTimeMillis(); update()
                     Telemetry.log("play_start", Telemetry.track(t))
                     if (t.isPreview) Telemetry.log("preview_result", Telemetry.track(t).put("ok", true))
                 }
                 setOnCompletionListener {
+                    if (gen != generation) return@setOnCompletionListener
+                    loading = false
                     recordStay(completed = true); lastEndAt = System.currentTimeMillis()
                     if (repeatOne) { signals?.bump(t.key, "repeat"); playCurrent() } else next(auto = true)
                 }
@@ -151,19 +176,22 @@ class PlayerService : Service() {
                             .put("ok", false).put("what", what))
                         Telemetry.flush()
                     }
+                    if (gen != generation) return@setOnErrorListener true
                     try { mp.release() } catch (e: Exception) {}
                     if (player === mp) player = null
-                    playing = false; update()
-                    if (t.isPreview && ++consecutiveFailures < 3 && queue.size > 1) {
-                        index = (index + 1) % queue.size
-                        playCurrent()
-                    }
+                    // NEVER auto-advance on preview error: stay on this track,
+                    // show error, wait for user. (was: skip chain + lag)
+                    playing = false; loading = false
+                    errorKey = t.key
+                    errorMessage = if (t.isPreview) "پیش‌نمایش این آهنگ پخش نشد؛ بعدی را خودت بزن" else "این آهنگ پخش نشد"
+                    update()
                     true
                 }
                 prepareAsync()
             }
         } catch (e: Exception) {
-            playing = false
+            playing = false; loading = false
+            errorKey = t.key; errorMessage = "این آهنگ پخش نشد"
             Telemetry.log("error", Telemetry.track(t).put("where", "play_current")
                 .put("error", e.javaClass.simpleName).put("message", (e.message ?: "").take(200)))
         }
@@ -174,8 +202,8 @@ class PlayerService : Service() {
     private fun resume() {
         if (player == null) {
             if (index < 0 && queue.isNotEmpty()) index = 0
-            // never restart an errored/failed preview in a loop
-            if (current?.key in failedKeys && queue.size > 1) index = (index + 1) % queue.size
+            // user explicitly pressed play: retry SAME track once, never skip chain
+            current?.key?.let { failedKeys.remove(it) }
             consecutiveFailures = 0
             playCurrent(); return
         }
@@ -188,7 +216,7 @@ class PlayerService : Service() {
 
     private fun pause() {
         try { player?.pause() } catch (e: Exception) {}
-        playing = false; lastEndAt = System.currentTimeMillis()
+        playing = false; loading = false; lastEndAt = System.currentTimeMillis()
         getSystemService(NotificationManager::class.java).notify(1, buildNotification())
         update()
     }

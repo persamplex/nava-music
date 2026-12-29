@@ -33,7 +33,7 @@ internal class LookupPacer(private val interval: Long) {
         }
     }
     companion object {
-        val apple = LookupPacer(3200)
+        val apple = LookupPacer(700)
         val persian = LookupPacer(2300)
     }
 }

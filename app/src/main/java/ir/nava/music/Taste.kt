@@ -345,8 +345,10 @@ fun recentProfile(tracks: List<Track>, signals: Signals): Profile {
         }
     }
     // Per-artist cap with diminishing returns: no artist may dominate the profile.
-    val totalA = a.values.sum()
-    if (totalA > 0) for (k in a.keys) a[k] = minOf(a[k]!!, totalA * 0.18)
+    repeat(4) {
+        val totalA = a.values.sum()
+        if (totalA > 0) for (k in a.keys) a[k] = minOf(a[k]!!, totalA * 0.15)
+    }
     fun top(map: Map<String, Double>) = map.entries.sortedByDescending { it.value }.map { it.key to it.value }
     val artists = top(a).map { (display[it.first] ?: it.first) to it.second }
     return Profile(top(g), top(m), top(s), artists)
