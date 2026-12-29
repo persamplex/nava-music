@@ -86,7 +86,13 @@ class MainActivity : Activity() {
     private lateinit var artistRow: LinearLayout
     private var artistShelfSignature = ""
     private var artistDialog: Dialog? = null
+    private var artistParentDialog: Dialog? = null
+    private var artistReturnDialog: Dialog? = null
+    private var artistReturnRefresh: (() -> Unit)? = null
+    private var playerClosing = false
     private var npArtistSignature = ""
+    private val artistPortraitWorker = lazy { ArtistPortraitLoader(applicationContext) }
+    private val artistPortraitLoader by artistPortraitWorker
     private val portraitCache = object : android.util.LruCache<String, Bitmap>(4 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = maxOf(1, value.byteCount / 1024)
     }
@@ -382,7 +388,15 @@ class MainActivity : Activity() {
         Telemetry.log("taste_snapshot", Telemetry.profileWithSources(recentProfile(tracks, signals), tracks, signals))
         Telemetry.flush()
     }
-    private fun showDownload(t: Track) { if (t.streamOnly) return; pendingDownload(t); SongSearch.show(this, io, t) }
+    private fun showDownload(t: Track) {
+        // Same user-authorized connected library lookup as Explore. The
+        // provider preview URI is not used as a downloadable full track.
+        if (Points.state?.balance == 0) {
+            toast("سکه کافی برای دانلود نداری")
+            return
+        }
+        pendingDownload(t); SongSearch.show(this, io, t)
+    }
     private fun shareLocal(t: Track) {
         if (t.isPreview) return
         val uri = runCatching { Uri.parse(t.uri) }.getOrNull()
@@ -414,7 +428,9 @@ class MainActivity : Activity() {
     private val downloads = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L)
-            if (id < 0 || !hasAudio()) return
+            if (id < 0) return
+            ManagedTransferAccounting.reconcile(context)
+            if (!hasAudio()) return
             val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
             io.execute {
                 val path = runCatching {
@@ -538,9 +554,23 @@ class MainActivity : Activity() {
             handler.postDelayed(this, 1000)
         }
     }
+    private val transferReconcileTick = object : Runnable {
+        override fun run() {
+            ManagedTransferAccounting.reconcile(this@MainActivity)
+            handler.postDelayed(this, 15_000)
+        }
+    }
+    private val transferPointsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "balance") handler.post { if (!isDestroyed) refreshPoints() }
+    }
     override fun onResume() {
         super.onResume()
         visible = true
+        getSharedPreferences("nava_points", MODE_PRIVATE)
+            .registerOnSharedPreferenceChangeListener(transferPointsListener)
+        refreshPoints()
+        handler.removeCallbacks(transferReconcileTick)
+        handler.post(transferReconcileTick)
         watchdogAt = System.currentTimeMillis()
         handler.removeCallbacks(watchdog); handler.postDelayed(watchdog, 1000)
         refreshPlayerUi()
@@ -551,6 +581,9 @@ class MainActivity : Activity() {
         }
     }
     override fun onPause() {
+        getSharedPreferences("nava_points", MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(transferPointsListener)
+        handler.removeCallbacks(transferReconcileTick)
         handler.removeCallbacks(watchdog)
         handler.removeCallbacks(tick)
         visible = false
@@ -558,7 +591,10 @@ class MainActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy() {
-        artistDialog?.dismiss()
+        val previousParent = artistParentDialog; artistParentDialog = null
+        val previousArtist = artistDialog; artistDialog = null
+        artistReturnDialog = null; artistReturnRefresh = null
+        previousArtist?.dismiss(); previousParent?.dismiss()
         visible = false
         PlayerService.listener = null
         unregisterReceiver(downloads)
@@ -567,6 +603,7 @@ class MainActivity : Activity() {
         feedVersion++
         feedWorker.shutdownNow()
         lookupPool.shutdownNow()
+        if (artistPortraitWorker.isInitialized()) artistPortraitLoader.close()
         io.shutdownNow()
         super.onDestroy()
     }
@@ -1294,21 +1331,135 @@ class MainActivity : Activity() {
     private fun showAllArtists() {
         val profile = runCatching { recentProfile(tracks,signals) }.getOrNull()
         val artists = allBrowseArtists(profile)
+        val entries = ArtistBrowse.index(artists,tracks.filterNot { it.isPreview }.map {
+            ArtistBrowse.Evidence(it.artist,it.tags.genre)
+        }) { KB.tagsFor(it,"").genre }
+        val genres = ArtistBrowse.genres(entries,profile?.genres.orEmpty())
         val cols = if (resources.configuration.screenWidthDp >= 550) 4 else 3
-        openBrowse("همهٔ هنرمندان", "${faNum(artists.size)} هنرمند · ابتدا علاقه‌مندی‌ها و سلیقهٔ تو",cols,artists.size) { i, dialog ->
-            val name = artists[i]
-            row(true).apply {
-                layoutParams = AbsListView.LayoutParams(-1, dp(144))
-                gravity = Gravity.CENTER; background = box(panel,16); isFocusable = true; isClickable = true
-                contentDescription = "نمایش آثار $name"
-                setPadding(dp(6),dp(8),dp(6),dp(8))
-                put(artistAvatar(name,76),76,76); space(6)
-                put(label(name,12,Color.WHITE,true).apply { gravity = Gravity.CENTER; maxLines = 2 },-1,34)
-                put(label(KB.tagsFor(name,"").genre.takeUnless { it == "نامشخص" }.orEmpty(),10,muted).apply {
-                    gravity = Gravity.CENTER },-1,18)
-                setOnClickListener { dialog.dismiss(); showArtistPage(name) }
+        val cardWidth = ((resources.configuration.screenWidthDp - 28 - (cols - 1) * 8) / cols)
+            .coerceIn(84,144)
+        val cardHeight = (cardWidth * .94f).toInt().coerceIn(86,132)
+        val dialog = Dialog(this,android.R.style.Theme_Material_NoActionBar)
+        val root = row(true).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(bg)
+            setPadding(dp(14),dp(8),dp(14),dp(10))
+            isFocusableInTouchMode = true
+        }
+        root.put(row().apply {
+            put(label("همهٔ هنرمندان",22,Color.WHITE,true),0,46,1f)
+            put(label("بازگشت  ‹",14,accent,true).apply {
+                gravity = Gravity.CENTER; isFocusable = true; setOnClickListener { dialog.dismiss() }
+            },84,46)
+        },-1)
+        val search = EditText(this).apply {
+            hint = "جست‌وجوی هنرمند…"
+            setHintTextColor(muted); setTextColor(Color.WHITE)
+            textSize = 15f
+            background = null
+            maxLines = 1
+            setSingleLine(true)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            setPadding(dp(12),0,dp(8),0)
+            gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
+            contentDescription = "جست‌وجوی نام هنرمند در فهرست"
+            setOnEditorActionListener { _,_,_ ->
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+                imm.hideSoftInputFromWindow(windowToken,0)
+                true
             }
         }
+        val searchBar = row().apply {
+            background = box(panel,17)
+            setPadding(dp(5),0,dp(5),0)
+            put(search,0,44,1f)
+            put(icon("close","پاک‌کردن جست‌وجو",muted,18) { search.setText("") },36,44)
+        }
+        root.put(searchBar,-1); root.space(4)
+        val filters = row()
+        val filterScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(filters)
+        }
+        root.put(filterScroll,-1,40)
+        val subtitle = label("",12,muted).apply {
+            setPadding(dp(2),dp(1),dp(2),dp(5))
+        }
+        root.put(subtitle,-1)
+        var genre = ""
+        var visible = entries
+        val cards = object : BaseAdapter() {
+            override fun getCount() = visible.size
+            override fun getItem(position: Int) = visible[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int,old: View?,parent: ViewGroup): View {
+                val item = visible[position]
+                return (old as? ArtistPhotoCard ?: ArtistPhotoCard(cardWidth,false).apply {
+                    layoutParams = AbsListView.LayoutParams(-1,dp(cardHeight))
+                }).apply {
+                    bind(item.name,item.genre) {
+                        val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+                        imm.hideSoftInputFromWindow(search.windowToken,0)
+                        openArtistFromBrowse(item.name,dialog)
+                    }
+                }
+            }
+        }
+        val empty = label("هنرمندی پیدا نشد",15,muted).apply {
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        val grid = GridView(this).apply {
+            numColumns = cols; horizontalSpacing = dp(8); verticalSpacing = dp(8)
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            isVerticalScrollBarEnabled = false
+            adapter = cards
+        }
+        root.put(grid,-1,0,1f)
+        root.put(empty,-1,64)
+        val chips = linkedMapOf<String,TextView>()
+        fun refresh() {
+            visible = ArtistBrowse.filter(entries,search.text.toString(),genre)
+            cards.notifyDataSetChanged()
+            grid.setSelection(0)
+            empty.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
+            grid.visibility = if (visible.isEmpty()) View.GONE else View.VISIBLE
+            subtitle.text = if (visible.size == entries.size)
+                "${faNum(visible.size)} هنرمند · به ترتیب علاقه‌مندی‌ها و سلیقه"
+                else "${faNum(visible.size)} از ${faNum(entries.size)} هنرمند"
+            chips.forEach { (key,chip) ->
+                val selected = key == genre
+                chip.background = box(if (selected) accent else panel,16)
+                chip.setTextColor(if (selected) bg else Color.WHITE)
+                chip.isSelected = selected
+                chip.contentDescription = chip.text.toString() + if (selected) "، انتخاب‌شده" else ""
+            }
+        }
+        (listOf("") + genres).forEach { key ->
+            val chip = label(if (key.isBlank()) "همه" else key,12,Color.WHITE,true).apply {
+                gravity = Gravity.CENTER; setPadding(dp(13),0,dp(13),0)
+                isFocusable = true
+                setOnClickListener { genre = key; refresh() }
+            }
+            chips[key] = chip
+            filters.put(chip,-2,32); filters.space(6)
+        }
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}
+            override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { refresh() }
+        })
+        refresh()
+        dialog.setContentView(root)
+        root.requestFocus()
+        dialog.show()
+        dialog.window?.apply {
+            setLayout(-1,-1); setBackgroundDrawable(ColorDrawable(bg))
+            statusBarColor = bg; navigationBarColor = bg
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        filterScroll.post { filterScroll.scrollTo(filters.width,0) }
     }
     private fun allBrowsePhases(profile: Profile?): List<Phase> {
         val existing = phases(profile)
@@ -1370,10 +1521,10 @@ class MainActivity : Activity() {
         exploreBox.put(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(playlistRow)
         }, -1, 92)
-        // The artist shelf is intentionally much shorter than the playlist.
+        // Compact landscape artist cards; no extra vertical column below them.
         artistShelf = row(true).apply { visibility = View.GONE }
         artistShelf.put(browseHeading("هنرمندان") { showAllArtists() }, -1)
-        artistRow = row().apply { setPadding(dp(12), 0, dp(12), 0) }
+        artistRow = row().apply { setPadding(dp(16),0,dp(16),0) }
         artistShelf.put(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(artistRow)
@@ -1388,27 +1539,139 @@ class MainActivity : Activity() {
             profile?.artists?.map { it.first }.orEmpty(), suggestions.map { it.track.artist }))
             .flatMap(ArtistShelf::names).distinctBy(ArtistNames::primary).take(8)
         artistShelf.visibility = if (artists.isEmpty()) View.GONE else View.VISIBLE
-        val sig = artists.joinToString("|") { name -> name + ":" + ArtistPortraits.picture(name).orEmpty() }
+        // Portraits arrive directly into existing cards without resetting scroll.
+        val sig = artists.joinToString("|") { name -> ArtistNames.primary(name) + ":" + name }
         if (sig == artistShelfSignature) return
         artistShelfSignature = sig
         artistRow.removeAllViews()
         for (name in artists) {
-            val card = row(true).apply {
-                gravity = Gravity.CENTER
-                isClickable = true; isFocusable = true
-                contentDescription = "هنرمند $name؛ نمایش آثار"
-                setOnClickListener { showArtistPage(name) }
+            val card = ArtistPhotoCard(100,true).apply {
+                bind(name,"") { showArtistPage(name) }
             }
-            card.put(artistAvatar(name, 48), 48, 48)
-            card.space(2)
-            card.put(label(name, 10, Color.WHITE, true).apply {
-                gravity = Gravity.CENTER
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, -1, 18)
-            artistRow.put(card, 68, 72)
-            artistRow.space(6)
+            artistRow.put(card,100,68)
+            artistRow.space(8)
         }
     }
+
+    /** Shared full-bleed photo card for shelf and grid, rebind-safe when
+        GridView recycles views. Only visible attached cards request photos. */
+    private inner class ArtistPhotoCard(private val diameter: Int,private val compact: Boolean) :
+        FrameLayout(this@MainActivity) {
+        private val image = ImageView(this@MainActivity).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.INVISIBLE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val title = label("",if (compact) 11 else 13,Color.WHITE,true).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            includeFontPadding = false
+            gravity = Gravity.CENTER
+            setShadowLayer(dp(2).toFloat(),0f,dp(1).toFloat(),Color.BLACK)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private val genreLabel = label("",10,Color.rgb(222,222,232)).apply {
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private var boundName = ""
+        private var binding = 0
+        private var requested = false
+        private var portraitRetries = 0
+        private var retryAt = 0L
+        private var observer: ViewTreeObserver? = null
+        private val preDraw = ViewTreeObserver.OnPreDrawListener {
+            requestIfVisible(); true
+        }
+        private val retryPortrait = Runnable {
+            retryAt = 0L; requested = false
+            watch()
+            requestIfVisible()
+        }
+        init {
+            clipToOutline = true
+            isFocusable = true; isClickable = true
+            addView(image,FrameLayout.LayoutParams(-1,-1))
+            addView(View(this@MainActivity).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(0x00000000,0x33000000,0xE8101018.toInt()))
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            },FrameLayout.LayoutParams(-1,-1))
+            val caption = row(true).apply {
+                setPadding(dp(5),0,dp(5),dp(if (compact) 6 else 8))
+                put(title,-1); put(genreLabel,-1)
+            }
+            addView(caption,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        }
+        fun bind(name: String,genre: String,onClick: () -> Unit) {
+            if (boundName != name) {
+                boundName = name
+                binding++
+                removeCallbacks(retryPortrait)
+                portraitRetries = 0
+                retryAt = 0L; requested = false
+                image.setImageDrawable(null); image.visibility = View.INVISIBLE
+                val colors = Cover.paletteFor(ArtistNames.primary(name))
+                // Neutral color treatment for an unavailable/unverified portrait;
+                // never use initials, album artwork, or a different artist.
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(colors[1],panel,bg)).apply {
+                    cornerRadius = dp(if (compact) 13 else 15).toFloat()
+                }
+            }
+            title.text = name
+            genreLabel.text = genre
+            genreLabel.visibility = if (compact || genre.isBlank()) View.GONE else View.VISIBLE
+            contentDescription = "نمایش آثار $name" + if (genre.isBlank()) "" else "، $genre"
+            setOnClickListener { onClick() }
+            watch()
+        }
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            if (retryAt > 0L) postDelayed(retryPortrait,(retryAt-SystemClock.uptimeMillis()).coerceAtLeast(0L))
+            else watch()
+        }
+        override fun onDetachedFromWindow() {
+            removeCallbacks(retryPortrait)
+            unwatch(); super.onDetachedFromWindow()
+        }
+        private fun watch() {
+            if (!isAttachedToWindow || requested || boundName.isBlank() || observer?.isAlive == true) return
+            val tree = viewTreeObserver
+            if (tree.isAlive) { observer = tree; tree.addOnPreDrawListener(preDraw) }
+        }
+        private fun unwatch() {
+            observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
+            observer = null
+        }
+        private fun requestIfVisible() {
+            if (requested || !isAttachedToWindow || !isShown || width <= 0 || height <= 0 ||
+                !getGlobalVisibleRect(Rect())) return
+            requested = true
+            unwatch()
+            val token = binding
+            val name = boundName
+            loadArtistPortrait(name,diameter,if (compact) 1 else 0) { bitmap ->
+                if (!isDestroyed && token == binding && name == boundName) {
+                    if (bitmap != null) {
+                        image.setImageBitmap(bitmap); image.visibility = View.VISIBLE
+                        retryAt = 0L
+                        removeCallbacks(retryPortrait)
+                    } else if (portraitRetries < 2) {
+                        // At most two retries per binding, respecting resolver
+                        // backoff, and never issuing work while off-screen.
+                        portraitRetries++
+                        val delay = artistPortraitRetryDelay(name).coerceAtLeast(2_000L)
+                        retryAt = SystemClock.uptimeMillis() + delay
+                        removeCallbacks(retryPortrait)
+                        if (isAttachedToWindow) postDelayed(retryPortrait,delay)
+                    }
+                }
+            }
+        }
+    }
+
     // These image-only requests are bounded and never redirected to another host.
     private val artistImagePending = mutableMapOf<String,MutableList<(Bitmap?) -> Unit>>()
     private val artistImageFailures = linkedMapOf<String,Long>()
@@ -1453,6 +1716,16 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Shared visible-cell API: diameter is in dp; callback runs on the UI thread. */
+    private fun artistPortraitRetryDelay(name: String): Long = artistPortraitLoader.retryDelay(name)
+
+    private fun loadArtistPortrait(name: String, diameter: Int, priority: Int = 0, done: (Bitmap?) -> Unit) {
+        if (isDestroyed) return
+        artistPortraitLoader.load(name,dp(diameter),priority) { bmp ->
+            if (!isDestroyed) done(bmp)
+        }
+    }
+
     private fun artistAvatar(name: String, diameter: Int, onPortrait: ((Bitmap) -> Unit)? = null): FrameLayout {
         val palette = intArrayOf(Color.rgb(108,62,79), Color.rgb(54,76,106),
             Color.rgb(81,65,112), Color.rgb(64,91,81), Color.rgb(116,78,54))
@@ -1483,31 +1756,56 @@ class MainActivity : Activity() {
             initials.visibility = View.GONE
             onPortrait?.invoke(bmp)
         }
-        fun loadKnown() {
-            val picture = ArtistPortraits.picture(name,large = diameter > 100) ?: return
-            loadArtistImage(picture,dp(diameter),true) { bmp ->
-                if (bmp != null) display(bmp)
-                else {
-                    val smaller = ArtistPortraits.picture(name)
-                    if (smaller != null && smaller != picture)
-                        loadArtistImage(smaller,dp(diameter),true) { small -> if (small != null) display(small) }
+        // GridView may bind measurement or offscreen cells. Wait until the
+        // actual avatar is visible before starting any disk/network request.
+        var loaded = false
+        var loading = false
+        var nextAttempt = 0L
+        val rect = Rect()
+        lateinit var preDraw: android.view.ViewTreeObserver.OnPreDrawListener
+        preDraw = android.view.ViewTreeObserver.OnPreDrawListener {
+            if (!loaded && !loading && !isDestroyed && view.isShown &&
+                view.getGlobalVisibleRect(rect) && rect.width() >= dp(12) && rect.height() >= dp(12) &&
+                System.currentTimeMillis() >= nextAttempt) {
+                loading = true
+                loadArtistPortrait(name,diameter,2) { bmp ->
+                    loading = false
+                    if (bmp != null && !isDestroyed) {
+                        loaded = true
+                        if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnPreDrawListener(preDraw)
+                        display(bmp)
+                    } else if (!isDestroyed) {
+                        val delay = artistPortraitRetryDelay(name)
+                        nextAttempt = System.currentTimeMillis() + delay
+                        view.postDelayed({ if (view.isAttachedToWindow) view.invalidate() },delay)
+                    }
                 }
             }
+            true
         }
-        if (ArtistPortraits.picture(name) != null) loadKnown()
-        else if (onPortrait != null) {
-            // The opened artist page may request the provider's artist-image
-            // metadata. The smaller recommendation shelf never starts a lookup.
-            io.execute {
-                runCatching { ArtistPortraits.lookup(name) }
-                handler.post { if (!isDestroyed) loadKnown() }
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                if (!loaded) view.viewTreeObserver.addOnPreDrawListener(preDraw)
             }
-        }
+            override fun onViewDetachedFromWindow(v: View) {
+                if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnPreDrawListener(preDraw)
+            }
+        })
         return view
     }
 
+    private fun openArtistFromBrowse(name: String, parent: Dialog) {
+        parent.hide()
+        artistParentDialog = parent
+        showArtistPage(name)
+    }
     private fun showArtistPage(name: String) {
-        artistDialog?.dismiss()
+        // Replacing an artist from a credited name in the player must not
+        // briefly reopen the hidden browse list underneath it.
+        val previous = artistDialog
+        artistDialog = null
+        if (artistReturnDialog === previous) { artistReturnDialog = null; artistReturnRefresh = null }
+        previous?.dismiss()
         val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar)
         artistDialog = dialog
         val column = row(true).apply {
@@ -1631,8 +1929,15 @@ class MainActivity : Activity() {
                 val cover = art(12)
                 loadArt(item,cover,false,dp(144))
                 card.put(cover,50,50); card.space(10)
-                card.put(label(item.title,15,if (active) accent else Color.WHITE,true),0,-2,1f)
-                card.put(icon("play","پخش ${item.title}",accent,19),38,48)
+                card.put(row(true).apply {
+                    put(label(item.title,15,if (active) accent else Color.WHITE,true),-1)
+                    val credit = ArtistTrackCredits.display(item.artist,item.title)
+                    if (credit.isNotBlank()) { space(2); put(label(credit,11,muted),-1) }
+                },0,-2,1f)
+                if (item.isPreview) card.put(icon("download","دانلود ${item.title}",accent,19) {
+                    showDownload(item)
+                },36,48)
+                card.put(icon("play","پخش ${item.title}",accent,19),36,48)
                 return FrameLayout(this@MainActivity).apply {
                     setPadding(dp(16),0,dp(16),dp(6)); addView(card,FrameLayout.LayoutParams(-1,-2))
                 }
@@ -1643,14 +1948,24 @@ class MainActivity : Activity() {
             clipToPadding = false
             addHeaderView(content,null,false)
             adapter = rows
-            setOnItemClickListener { _, _, index, _ ->
+            setOnItemClickListener { parent, _, index, _ ->
                 val selected = index - headerViewsCount
                 val item = songs.getOrNull(selected) ?: return@setOnItemClickListener
                 if (item.isPreview) signals.recordKnown(item)
                 // Same playback entry point as Explore, no external page launch.
                 exploreQueueActive = false; PlayerService.queue = songs.toList()
                 startService(Intent(context,PlayerService::class.java).setAction("play_at").putExtra("i",selected))
-                dialog.dismiss()
+                // Keep the entire artist list, including its current scroll,
+                // alive behind the full player instead of discarding it.
+                val clickedList = parent as ListView
+                val first = clickedList.firstVisiblePosition
+                val top = clickedList.getChildAt(0)?.top ?: 0
+                artistReturnDialog = dialog
+                artistReturnRefresh = {
+                    rows.notifyDataSetChanged()
+                    clickedList.post { clickedList.setSelectionFromTop(first,top) }
+                }
+                dialog.hide()
                 if (nowPlaying.visibility != View.VISIBLE) open(true)
             }
         }
@@ -1675,7 +1990,7 @@ class MainActivity : Activity() {
             io.execute {
                 val found = runCatching { ArtistCatalog.previewRows(name) }
                 handler.post {
-                    if (artistDialog !== dialog || !dialog.isShowing || isDestroyed) return@post
+                    if (artistDialog !== dialog || isDestroyed) return@post
                     loading = false; catalogProgress.visibility = View.GONE
                     if (found.isFailure) {
                         state.visibility = View.VISIBLE; retry.visibility = View.VISIBLE
@@ -1692,7 +2007,15 @@ class MainActivity : Activity() {
         retry.setOnClickListener { loadCatalog() }
         refreshRows()
         dialog.setContentView(column)
-        dialog.setOnDismissListener { if (artistDialog === dialog) artistDialog = null }
+        dialog.setOnDismissListener {
+            if (artistDialog === dialog) {
+                artistDialog = null
+                if (artistReturnDialog === dialog) { artistReturnDialog = null; artistReturnRefresh = null }
+                val parent = artistParentDialog
+                artistParentDialog = null
+                if (!isDestroyed && !isFinishing && parent != null) parent.show()
+            }
+        }
         dialog.show()
         dialog.window?.apply {
             setLayout(-1,-1)
@@ -3032,6 +3355,8 @@ class MainActivity : Activity() {
     }
 
     private fun open(show: Boolean) {
+        if (!show && playerClosing) return
+        playerClosing = !show
         nowPlaying.animate().cancel()
         if (show) {
             refreshPlayerUi()
@@ -3047,7 +3372,17 @@ class MainActivity : Activity() {
             }
             npBgNext.visibility = View.GONE; npBgNext.alpha = 0f
             nowPlaying.animate().translationY(nowPlaying.height.toFloat()).setDuration(210)
-                .withEndAction { nowPlaying.visibility = View.GONE }.start()
+                .withEndAction {
+                    nowPlaying.visibility = View.GONE
+                    playerClosing = false
+                    val returnDialog = artistReturnDialog
+                    val refresh = artistReturnRefresh
+                    artistReturnDialog = null; artistReturnRefresh = null
+                    if (returnDialog != null && artistDialog === returnDialog && !isDestroyed && !isFinishing) {
+                        returnDialog.show()
+                        refresh?.invoke()
+                    }
+                }.start()
         }
     }
     override fun onBackPressed() {
@@ -3086,7 +3421,7 @@ class MainActivity : Activity() {
             if (t.tags.genre != "نامشخص") subtitle.append("  ·  " + t.tags.genre)
             npArtist.text = subtitle
         }
-        npDownload.visibility = if (t.isPreview && !t.streamOnly) View.VISIBLE else View.INVISIBLE
+        npDownload.visibility = if (t.isPreview) View.VISIBLE else View.INVISIBLE
         npShare.visibility = if (t.isPreview) View.INVISIBLE else View.VISIBLE
         npShare.contentDescription = "اشتراک‌گذاری " + t.title
         listOf(miniPlay,npPlay).forEach {

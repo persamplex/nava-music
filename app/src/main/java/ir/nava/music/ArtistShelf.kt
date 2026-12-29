@@ -65,7 +65,8 @@ internal object ArtistPortraits {
         val host = uri.host?.lowercase() ?: return false
         uri.scheme == "https" && (host == "dzcdn.net" || host.endsWith(".dzcdn.net")) &&
             uri.userInfo == null && (uri.port == -1 || uri.port == 443) &&
-            uri.rawQuery == null && uri.fragment == null && artistPath.matches(uri.path)
+            uri.rawQuery == null && uri.fragment == null && artistPath.matches(uri.path) &&
+            !uri.path.contains("/d41d8cd98f00b204e9800998ecf8427e/",ignoreCase = true)
     }.getOrDefault(false)
 
     @Synchronized fun remember(name: String, urls: List<String>) {
@@ -91,38 +92,58 @@ internal object ArtistPortraits {
         return listOf("picture_medium","picture_small","picture_big").map { selected.optString(it) }
     }
 
-    private val checked = object : LinkedHashMap<String,Long>(32,.75f,true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Long>?) = size > 64
-    }
-    fun lookup(name: String) {
-        if (picture(name) != null) return
+    @Volatile private var providerBackoffUntil = 0L
+
+    /** Look up only the artist's picture metadata. No track/preview request. */
+    fun lookup(name: String, force: Boolean = false): Boolean {
+        if (!force && picture(name) != null) return true
         val key = ArtistNames.primary(name)
-        if (key.isBlank() || ArtistShelf.names(name).size != 1) return
-        synchronized(checked) {
-            if (System.currentTimeMillis() - (checked[key] ?: 0) < 5 * 60_000L) return
-            checked[key] = System.currentTimeMillis()
-        }
-        val url = URL("https://api.deezer.com/search/artist?limit=8&q=" + URLEncoder.encode(name,"UTF-8"))
-        val conn = url.openConnection() as HttpURLConnection
-        conn.instanceFollowRedirects = false
-        conn.connectTimeout = 4000; conn.readTimeout = 5000
-        conn.setRequestProperty("User-Agent","Nava/3.20")
-        conn.setRequestProperty("Accept","application/json")
-        val body = try {
-            if (conn.responseCode != 200) throw IOException("Artist metadata unavailable")
-            conn.inputStream.use { input ->
-                val out = ByteArrayOutputStream(); val buf = ByteArray(8192)
-                while (true) {
-                    val n = input.read(buf); if (n < 0) break
-                    if (out.size() + n > 524288) throw IOException("Artist metadata too large")
-                    out.write(buf,0,n)
+        if (key.isBlank() || ArtistShelf.names(name).size != 1) return false
+        if (System.currentTimeMillis() < providerBackoffUntil) throw IOException("Artist metadata cooling down")
+        val queries = ArtistNames.portraitCatalogNames(name).distinctBy { it.lowercase() }.take(3)
+        for (query in queries) {
+            val url = URL("https://api.deezer.com/search/artist?limit=8&q=" + URLEncoder.encode(query,"UTF-8"))
+            val conn = url.openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 4000; conn.readTimeout = 5000
+            conn.setRequestProperty("User-Agent","Nava/3.23")
+            conn.setRequestProperty("Accept","application/json")
+            val body = try {
+                val code = conn.responseCode
+                if (code == 429 || code == 503) {
+                    val retry = conn.getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(30,600) ?: 60L
+                    providerBackoffUntil = System.currentTimeMillis() + retry * 1000
                 }
-                out.toString("UTF-8")
+                if (code != 200) throw IOException("Artist metadata HTTP $code")
+                conn.inputStream.use { input ->
+                    val out = ByteArrayOutputStream(); val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf); if (n < 0) break
+                        if (out.size() + n > 524288) throw IOException("Artist metadata too large")
+                        out.write(buf,0,n)
+                    }
+                    out.toString("UTF-8")
+                }
+            } catch (failure: IOException) {
+                providerBackoffUntil = maxOf(providerBackoffUntil,System.currentTimeMillis() + 10_000L)
+                throw failure
+            } finally { conn.disconnect() }
+            // Every alias result is validated against the original identity,
+            // never against a loosely matching search term.
+            val exact = selectPicture(body,name)
+            if (exact.any(::validImageUrl)) {
+                remember(name,exact)
+                return true
             }
-        } finally { conn.disconnect() }
-        remember(name,selectPicture(body,name))
+        }
+        return false
     }
 
-    @Synchronized fun picture(name: String, large: Boolean = false): String? =
-        images[ArtistNames.primary(name)]?.let { if (large) it.large else it.thumb }
+    @Synchronized fun picture(name: String, large: Boolean = false): String? {
+        val known = images[ArtistNames.primary(name)]
+        if (known != null) return if (large) known.large else known.thumb
+        val seed = VerifiedArtistPortraits.urls(name)
+        return if (large) seed.getOrNull(2)?.takeIf(::validImageUrl) ?: seed.firstOrNull(::validImageUrl)
+            else seed.firstOrNull(::validImageUrl)
+    }
 }

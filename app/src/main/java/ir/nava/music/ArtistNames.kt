@@ -26,12 +26,26 @@ internal object ArtistNames {
         val token = compact(split.split(raw.replace(credit,"")).first())
         return keys[token] ?: token
     }
-    /** Query with the provider-facing canonical display name before a local alias. */
-    fun catalogNames(raw: String): List<String> {
+    private fun aliasGroup(raw: String): List<String> {
         val key = primary(raw)
-        val canonical = aliases.firstOrNull { primary(it.first()) == key }?.first()
-        return listOfNotNull(canonical,raw.trim().takeIf { it.isNotBlank() })
+        return aliases.firstOrNull { primary(it.first()) == key }.orEmpty()
+    }
+    /** All known spellings, normalized for case, whitespace and Persian aliases.
+        Only explicit identity groups are expanded; unknown artists stay exact. */
+    fun searchKeys(raw: String): Set<String> =
+        (listOf(raw,primary(raw)) + aliasGroup(raw)).map(::compact)
+            .filter { it.isNotBlank() }.toSet()
+
+    /** Query with the provider-facing canonical display name before a local alias. */
+    fun catalogNames(raw: String): List<String> =
+        listOfNotNull(aliasGroup(raw).firstOrNull(),raw.trim().takeIf { it.isNotBlank() })
             .distinctBy { it.lowercase() }
+
+    /** Additional explicit aliases available only to bounded portrait lookup. */
+    fun portraitCatalogNames(raw: String): List<String> {
+        val group = aliasGroup(raw)
+        val persian = group.filter { it.any { c -> c.code in 0x600..0x6ff } }
+        return (catalogNames(raw) + persian + group).distinctBy { it.lowercase() }
     }
     fun credits(raw: String) = split.split(raw).map(::primary).filter { it.isNotBlank() }.toSet()
     /** Canonical title across sources: feat/parenthetical/version/site

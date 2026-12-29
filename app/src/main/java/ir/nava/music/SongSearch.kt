@@ -3,7 +3,6 @@ package ir.nava.music
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
-import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -175,25 +174,42 @@ internal object SongSearch {
                         "Nava/${System.currentTimeMillis()}-$name")
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 val manager = activity.getSystemService(Activity.DOWNLOAD_SERVICE) as DownloadManager
-                check(manager.enqueue(request) > 0)
-                Telemetry.log("download_start", JSONObject().put("method", "manager").put("ok", true))
-                Toast.makeText(activity, "در صف دانلود قرار گرفت • Download/Nava", Toast.LENGTH_LONG).show()
+                // Accounting gate only: exactly the existing request is enqueued
+                // after a server reservation. The marker is an opaque recovery ID.
+                ManagedTransferAccounting.begin(activity, enqueue = { transferId ->
+                    if (activity.isFinishing || activity.isDestroyed) -1L
+                    else manager.enqueue(request.setDescription(ManagedTransferAccounting.marker(transferId)))
+                }) { result ->
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        when (result) {
+                            StartTransfer.QUEUED -> {
+                                Telemetry.log("download_start", JSONObject().put("method", "manager").put("ok", true))
+                                Toast.makeText(activity, "در صف دانلود قرار گرفت • Download/Nava", Toast.LENGTH_LONG).show()
+                            }
+                            StartTransfer.INSUFFICIENT ->
+                                Toast.makeText(activity, "سکه کافی برای دانلود نداری", Toast.LENGTH_LONG).show()
+                            StartTransfer.UNAVAILABLE ->
+                                Toast.makeText(activity, "بررسی موجودی سکه ممکن نشد؛ دوباره تلاش کن", Toast.LENGTH_LONG).show()
+                            StartTransfer.ENQUEUE_FAILED -> {
+                                Telemetry.log("download_start", JSONObject().put("method", "manager").put("ok", false)
+                                    .put("errorCategory", "enqueue_failed"))
+                                Toast.makeText(activity, "شروع دانلود ممکن نشد؛ سکه آزاد می‌شود. دوباره تلاش کن", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
                 return true
             } catch (e: Exception) {
                 Telemetry.log("download_start", JSONObject().put("method", "manager").put("ok", false)
                     .put("errorCategory", if (e is IllegalArgumentException) "bad_file_type" else "enqueue_failed"))
-                // Fall back to the exact item URL if the system cannot enqueue it.
+                Toast.makeText(activity, "شروع دانلود ممکن نشد؛ دوباره تلاش کن", Toast.LENGTH_LONG).show()
+                return false
             }
         }
-        return try {
-            activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
-            Telemetry.log("download_start", JSONObject().put("method", "browser").put("ok", true))
-            true
-        } catch (_: Exception) {
-            Telemetry.log("download_start", JSONObject().put("method", "browser").put("ok", false)
-                .put("errorCategory", "no_handler"))
-            Toast.makeText(activity, "باز کردن لینک دانلود ممکن نیست", Toast.LENGTH_LONG).show()
-            false
-        }
+        // External browser transfers cannot prove a successful OS-managed
+        // outcome. Fail closed rather than bypassing the reservation gate.
+        Toast.makeText(activity, "دانلود قابل پیگیری در این نسخهٔ اندروید در دسترس نیست", Toast.LENGTH_LONG).show()
+        return false
     }
 }

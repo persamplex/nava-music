@@ -23,7 +23,8 @@ fun main() {
     checkCase(!ArtistPortraits.validImageUrl(image + "?next=audio.mp3"), "untrusted query refused")
     ArtistPortraits.remember("Big Shaggy", listOf(image))
     checkCase(ArtistPortraits.picture("بیگ شگی") == image, "portrait alias match")
+    val before = ArtistPortraits.picture("Hiphopologist")
     ArtistPortraits.remember("Hiphopologist feat. Gdaal", listOf(image))
-    checkCase(ArtistPortraits.picture("Hiphopologist") == null, "ambiguous artist refused")
+    checkCase(ArtistPortraits.picture("Hiphopologist") == before, "ambiguous artist refused")
     println("PASS: $cases artist shelf/portrait assertions")
 }
