@@ -17,7 +17,8 @@ internal object ArtistNames {
         "Mohsen Chavoshi|Mohsen Chavoushi|محسن چاوشی", "Mohsen Yeganeh|محسن یگانه",
         "Behnam Bani|بهنام بانی", "Sina Derakhshande|Sina Derakhshandeh|سینا درخشنده",
         "Homayoun Shajarian|همایون شجریان", "Alireza Ghorbani|علیرضا قربانی",
-        "Amir Tataloo|Tataloo|امیر تتلو|تتلو", "Ebi|ابی", "Googoosh|گوگوش"
+        "Amir Tataloo|Tataloo|امیر تتلو|تتلو", "Ebi|ابی", "Googoosh|گوگوش",
+        "Sijal|سیجل", "Sami Beigi|سامی بیگی", "Behzad Leito|بهزاد لیتو|لیتو"
     ).map { it.split('|') }
     private val keys = buildMap<String,String> {
         for (group in aliases) for (a in group) put(compact(a),compact(group.first()))
@@ -78,19 +79,43 @@ internal object ArtistNames {
         }
         return null
     }
-    private fun title(s: String) = compact(s.replace(quality,"").replace(credit,""))
-    fun accepts(track: Track, file: String): Boolean {
-        val (artist,name) = Library.names(file)
+    private fun title(s: String) = compact(LocalLookupNames.cleanTitle(s).replace(quality,"").replace(credit,"").trim(' ', '(', '[', '-', '|'))
+    private fun identityCredits(artist: String, title: String): Set<String> =
+        ArtistTrackCredits.names(artist,title).map(::primary)
+            .filter { it.isNotBlank() && it != "نامشخص" && it != "unknown" }.toSet()
+
+    /** Keep title and version exact. Credit order is not identity. A partial
+     * artist list is not accepted unless the same record's explicit catalog
+     * title independently confirms ALL of the expected credits. */
+    fun accepts(track: Track, file: String): Boolean = accepts(track,file,"")
+
+    fun accepts(track: Track, file: String, catalogTitle: String): Boolean {
         val target = title(track.title)
-        if (target.isBlank() || track.artist == "نامشخص") return false
-        if (artist != "نامشخص") {
-            return (same(track.artist,artist) && target == title(name)) ||
-                (same(track.artist,name) && target == title(artist))
+        val expected = identityCredits(track.artist,track.title)
+        if (target.isBlank() || expected.isEmpty() || track.artist == "نامشخص") return false
+        val fullCatalog = catalogTitle.isNotBlank() &&
+            LocalLookupNames.sameIdentity(track.artist,track.title,catalogTitle)
+        fun exactPair(artist: String, name: String): Boolean {
+            if (title(name) != target) return false
+            val present = identityCredits(artist,name)
+            return present == expected || (fullCatalog && present.isNotEmpty() && expected.containsAll(present))
         }
-        val raw = title(name)
-        val who = primary(track.artist)
-        if (who.isBlank()) return false
+        val (artist,name) = Library.names(file)
+        if (artist != "نامشخص" && (exactPair(artist,name) || exactPair(name,artist))) return true
+        // Library.names takes the first delimiter; try explicit alternative
+        // boundaries instead when a filename contains multiple credited artists.
+        val raw = LocalLookupNames.cleanTitle(file)
+        for (separator in Regex("""\s*[-–—|]\s*""").findAll(raw)) {
+            val left = raw.substring(0,separator.range.first).trim()
+            val right = raw.substring(separator.range.last+1).trim()
+            if (left.isNotBlank() && right.isNotBlank() &&
+                (exactPair(left,right) || exactPair(right,left))) return true
+        }
+        // A delimiter-free name can only be verified for a single artist.
+        if (expected.size != 1 || artist != "نامشخص") return false
+        val who = expected.single()
+        val unseparated = title(name)
         val names = keys.filterValues { it == who }.keys + who
-        return names.any { raw == it+target || raw == target+it }
+        return names.any { unseparated == it+target || unseparated == target+it }
     }
 }

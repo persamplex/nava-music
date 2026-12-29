@@ -90,17 +90,19 @@ internal object SongSearch {
         // Strip only explicit filename/site noise from the local title.
         // The existing exact title AND credited-artist gate is unchanged.
         val identity = track.copy(title=LocalLookupNames.cleanTitle(track.title))
-        val options = result.songs.filter { ArtistNames.accepts(identity,it.filename) }.distinctBy { it.link }
+        val options = result.songs.filter { ArtistNames.accepts(identity,it.filename,it.title) }.distinctBy { it.link }
         return if (options.isNotEmpty()) Result(result.message,options,outcome=Outcome.OPTIONS)
-        else Result("نسخه‌ای با نام و خوانندهٔ همین آهنگ پیدا نشد",outcome=Outcome.REJECTED)
+        else Result("نسخه‌ای با نام و خوانندهٔ همین آهنگ پیدا نشد",retry=true,outcome=Outcome.REJECTED)
     }
 
     private val foregroundWorker = Executors.newSingleThreadExecutor()
     private val activeLookup = AtomicBoolean()
     fun show(activity: Activity, track: Track) {
         val clean = LocalLookupNames.cleanTitle(track.title)
-        val who = normalize(track.artist).takeUnless { it == "نامشخص" }.orEmpty()
-        val preferred = listOf(clean) + (if(who.isNotBlank()) listOf("$who $clean") else emptyList())
+        val who = ArtistShelf.names(track.artist).firstOrNull()?.let { ArtistNames.catalogNames(it).firstOrNull() }.orEmpty()
+        // Start with an explicit artist, then try the title if the first set
+        // is missing or uncertain. Both attempts use the same exact verifier.
+        val preferred = (if(who.isNotBlank()) listOf("$who $clean") else emptyList()) + listOf(clean)
         val queries = LookupDeadline.distinctQueries((preferred + variants(clean,track.artist))
             .filter { it.codePointCount(0,it.length) in 1..150 })
         if (queries.isEmpty() || track.title.isBlank()) {
@@ -142,7 +144,8 @@ internal object SongSearch {
                         }
                         attempts++
                         response = verified(track,search(query,deadline))
-                        // Never retry a timeout, partial response or rejected identity.
+                        // A second independent query may disambiguate a rejected identity;
+                        // never retry a timeout, invalid or partial result.
                         if (!response.retry || response.songs.isNotEmpty()) break
                     }
                     response
