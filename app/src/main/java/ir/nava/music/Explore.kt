@@ -8,12 +8,13 @@ import java.net.URLEncoder
 data class Suggestion(val track: Track, val reason: String, val score: Double)
 
 object Explore {
-    internal fun search(term: String, limit: Int = 25, metadataOnly: Boolean = false): List<Track> {
-        val url = "https://itunes.apple.com/search?media=music&entity=song&limit=$limit&term=" +
+    internal fun search(term: String, limit: Int = 25, metadataOnly: Boolean = false, artistsOnly: Boolean = false): List<Track> {
+        val entity = if (artistsOnly) "musicArtist" else "song"
+        val url = "https://itunes.apple.com/search?media=music&entity=$entity&limit=$limit&term=" +
             URLEncoder.encode(term, "UTF-8")
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 12000; conn.readTimeout = 12000
-        conn.setRequestProperty("User-Agent", "Nava/1.6")
+        conn.setRequestProperty("User-Agent", "Nava/1.8")
         val text = try { conn.inputStream.bufferedReader().use { it.readText() } } finally { conn.disconnect() }
         val results = JSONObject(text).optJSONArray("results") ?: return emptyList()
         val out = mutableListOf<Track>()

@@ -13,7 +13,7 @@ object Library {
             .replace(spam," ").replace(Regex("""\[\s*]|\(\s*\)""")," ")
             .replace(Regex("""^(?:0\d[. -]+|\d{1,2}[.]\s+)(?=\p{L})"""),"")
             .replace(Regex("""\s+""")," ").trim(' ','-','|','–','—')
-            .replace(suffix,"").replace(Regex("""(?i)^ahang[- ]+jadid[- ]+"""),"")
+            .replace(suffix,"").replace(Regex("""(?i)^ahang[- ]+jadid[- ]*"""),"")
         val parts = clean.split(Regex("""\s*[-–—|]\s+|\s+[-–—|]\s*"""),limit=2)
         val split = if (parts.size == 1 && clean.count { it == '-' } == 1) clean.split('-') else parts
         val artist = if (split.size == 2) split.first().trim().ifBlank { "نامشخص" } else "نامشخص"

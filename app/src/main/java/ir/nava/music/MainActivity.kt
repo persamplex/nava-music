@@ -95,16 +95,24 @@ class MainActivity : Activity() {
         return items.filterNot { known.contains(it.track) }
     }
     private fun onlineOptions() {
-        AlertDialog.Builder(this).setTitle("تشخیص آنلاین سبک")
-            .setMessage("برای پیدا کردن سبک، نام پاک‌سازی‌شدهٔ آهنگ‌ها به‌تدریج در Apple iTunes جست‌وجو می‌شود. فایل صوتی و مسیر آن ارسال نمی‌شود. از دکمهٔ «سبک آنلاین» می‌توانی جست‌وجو را متوقف کنی.")
-            .setPositiveButton("فعال کن") { _,_ -> catalog.enabled = true; updateStates(); render(); searchNext() }
-            .setNegativeButton("غیرفعال") { _,_ -> catalog.enabled = false; handler.removeCallbacks(step); updateStates(); render() }
-            .setOnCancelListener { if (!catalog.asked) catalog.enabled = false }.show()
+        fun choose(enabled: Boolean, persian: Boolean) {
+            catalog.usePersian = persian
+            catalog.enabled = enabled
+            updateStates()
+            render()
+            searchNext()
+        }
+        AlertDialog.Builder(this).setTitle("منابع تشخیص سبک")
+            .setMessage("نام پاک‌شدهٔ آهنگ و خواننده در iTunes جست‌وجو می‌شود. در حالت ترکیبی، عنوان‌های پیدا نشده در music.saow.dpdns.org هم بررسی می‌شوند. فایل صوتی و مسیر آن ارسال نمی‌شود. «سبک هنرمند» تخمینی است. «فارسی + هنرمند» یعنی نام آهنگ در فهرست فارسی پیدا شده و سبک از هنرمند گرفته شده است.")
+            .setPositiveButton("ترکیبی") { _,_ -> choose(true,true) }
+            .setNeutralButton("فقط اپل") { _,_ -> choose(true,false) }
+            .setNegativeButton("خاموش") { _,_ -> choose(false,false) }
+            .setOnCancelListener { choose(catalog.enabled,false) }.show()
     }
 
     private fun searchNext() {
         handler.removeCallbacks(step)
-        if (!visible || busy || !catalog.enabled || !hasAudio()) return
+        if (!visible || busy || !catalog.asked || !catalog.enabled || !hasAudio()) return
         val wait = nextSearch - SystemClock.elapsedRealtime()
         if (wait > 0) { handler.postDelayed(step,wait); return }
         val song = originals.firstOrNull { it.key == PlayerService.current?.key && catalog.pending(it) }
@@ -418,7 +426,7 @@ class MainActivity : Activity() {
             scanning -> "در حال بررسی آهنگ‌ها…"
             !hasAudio() && tracks.isEmpty() -> "برای دسترسی به آهنگ‌ها پایین بکش"
             adapter.items.isEmpty() -> "هنوز آهنگی اینجا نیست"
-            else -> "${adapter.items.size} آهنگ  ·  ${states.values.count { it == LookupState.FOUND }} دریافت‌شده"
+            else -> "${adapter.items.size} آهنگ  ·  ${states.values.count { it == LookupState.FOUND || it == LookupState.BOTH || it == LookupState.INDEX }} دریافت‌شده"
         }
     }
     private var lastTab = -1
@@ -448,7 +456,7 @@ class MainActivity : Activity() {
             chip("محبوب‌ها",likedOnly) { likedOnly = true; filter = ""; render(true) }
             chip(lookupFilter?.label ?: "وضعیت",lookupFilter != null) { chooseStatus() }
             chip(if (catalog.minSeconds == 0) "هر مدت" else "بیش از ${catalog.minSeconds} ثانیه",false) { chooseDuration() }
-            chip(if (catalog.enabled) "آنلاین روشن" else "آنلاین خاموش",false) { onlineOptions() }
+            chip(if (!catalog.enabled) "آنلاین خاموش" else if (catalog.usePersian) "آنلاین ترکیبی" else "فقط اپل",false) { onlineOptions() }
             genres.forEach { genre ->
                 chip(genre,genre == filter) { filter = genre; likedOnly = false; render(true) }
             }
@@ -510,7 +518,8 @@ class MainActivity : Activity() {
             r.lookup.visibility = if (t.isPreview || state == null) View.GONE else View.VISIBLE
             r.lookup.text = state?.label
             r.lookup.setTextColor(when(state) {
-                LookupState.FOUND -> Color.rgb(115,222,177)
+                LookupState.ARTIST -> Color.rgb(174,184,255)
+                LookupState.FOUND, LookupState.BOTH, LookupState.INDEX -> Color.rgb(115,222,177)
                 LookupState.SEARCHING -> accent
                 else -> muted
             })

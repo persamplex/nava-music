@@ -21,7 +21,7 @@ data class Tags(val genre: String, val moods: List<String>, val styles: List<Str
 object KB {
     // artist aliases (latin + persian) -> genre, moods, styles
     private val map: Map<List<String>, Tags> = mapOf(
-        listOf("amin tijay", "امین تیجی", "neemski", "نیمسکی") to Tags("رپ فارسی", listOf("غمگین/دپ", "عاشقانه"), listOf("ملودیک", "ترپ")),
+        listOf("big shaggy","بیگ شگی","omidroz","omid roz","امید رز","amin tijay", "امین تیجی", "neemski", "نیمسکی") to Tags("رپ فارسی", listOf("غمگین/دپ", "عاشقانه"), listOf("ملودیک", "ترپ")),
         listOf("hiphopologist", "هیپ هاپولوژیست", "hip hopologist") to Tags("رپ فارسی", listOf("آرام", "غمگین/دپ"), listOf("ملودیک")),
         listOf("ho3ein", "حصین", "gdaal", "جی دال", "yas", "یاس", "reza pishro", "پیشرو", "sorena", "سورنا", "bahram", "بهرام") to Tags("رپ فارسی", listOf("اعتراضی", "غمگین/دپ"), listOf("فلو تند", "اولداسکول")),
         listOf("tataloo", "امیر تتلو", "amir tataloo") to Tags("رپ فارسی", listOf("عاشقانه", "غمگین/دپ"), listOf("ملودیک")),

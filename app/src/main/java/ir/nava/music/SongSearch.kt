@@ -49,7 +49,9 @@ internal object SongSearch {
         val songs = (0 until rows.length()).mapNotNull { i ->
             val row = rows.getJSONObject(i)
             val link = row.getString("link")
-            val expected = "$BASE/item/${row.getLong("id")}"
+            val id = row.getString("id")
+            if (!id.matches(Regex("(?:[a-zA-Z]+-)?[0-9]+"))) return@mapNotNull null
+            val expected = "$BASE/item/$id"
             if (link != expected && !link.startsWith("$expected?v=")) return@mapNotNull null
             Song(row.getString("title"), row.getString("filename"), link)
         }
@@ -62,13 +64,14 @@ internal object SongSearch {
         return Result(message, songs, rows.length() == 0 && json.getString("status") == "no_confirmed_match")
     }
 
-    private fun search(q: String): Result {
+    internal fun search(q: String, background: Boolean = false): Result {
         val url = URL("$BASE/search?q=" + URLEncoder.encode(q, "UTF-8"))
         val connection = url.openConnection() as HttpURLConnection
         return try {
             connection.connectTimeout = 10000
             connection.readTimeout = 25000
             connection.instanceFollowRedirects = false
+            if (background && connection.responseCode != 200) throw java.io.IOException("metadata unavailable")
             when (connection.responseCode) {
                 200 -> connection.inputStream.bufferedReader().use { parse(it.readText()) }
                 400 -> Result("عنوان باید بین ۱ تا ۱۵۰ نویسه باشد")

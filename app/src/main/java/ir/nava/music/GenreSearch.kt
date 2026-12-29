@@ -4,16 +4,19 @@ import android.content.Context
 import org.json.JSONObject
 
 enum class LookupState(val label: String) {
-    FOUND("دریافت شد"), SEARCHING("در جست‌وجو"), WAITING("در صف"), MISS("بی‌نتیجه"),
+    FOUND("دریافت شد"), INDEX("فهرست فارسی"), ARTIST("سبک هنرمند"), BOTH("فارسی + هنرمند"), SEARCHING("در جست‌وجو"), WAITING("در صف"), MISS("بی‌نتیجه"),
     SHORT("خارج از بازه"), ERROR("خطای اتصال"), OFF("متوقف"), INVALID("بدون نام")
 }
 
-class GenreSearch(context: Context) {
+internal class GenreSearch(context: Context) {
     private val cache = context.getSharedPreferences("catalog_v2",Context.MODE_PRIVATE)
     var enabled: Boolean
         get() = cache.getBoolean("enabled",false)
         set(value) { cache.edit().putBoolean("enabled",value).apply() }
-    val asked get() = cache.contains("enabled")
+    val asked get() = cache.contains("enabled") && (!enabled || cache.contains("persian"))
+    var usePersian: Boolean
+        get() = cache.getBoolean("persian",false)
+        set(value) { cache.edit().putBoolean("persian",value).apply() }
 
     var minSeconds: Int
         get() = cache.getInt("minimum",20)
@@ -22,7 +25,12 @@ class GenreSearch(context: Context) {
     fun state(t: Track, active: String?): LookupState {
         if (active == t.key) return LookupState.SEARCHING
         val data = record(t)
-        if (data.has("genre")) return LookupState.FOUND
+        if (data.has("genre")) return when (data.optString("source")) {
+            "artist" -> LookupState.ARTIST
+            "index" -> LookupState.INDEX
+            "both" -> LookupState.BOTH
+            else -> LookupState.FOUND
+        }
         if (minSeconds > 0 && t.durationMs <= minSeconds*1000L) return LookupState.SHORT
         if (t.title == "نامشخص" || !t.title.any(Char::isLetterOrDigit)) return LookupState.INVALID
         if (data.optLong("until") > System.currentTimeMillis())
@@ -35,7 +43,8 @@ class GenreSearch(context: Context) {
         .replace(Regex("""[^\p{L}\p{N}]"""),"")
     private fun key(t: Track) = "song:" + t.artist.lowercase() + "|" + t.title.lowercase()
     private fun record(t: Track): JSONObject = records.getOrPut(key(t)) {
-        cache.getString(key(t),null)?.let { JSONObject(it) } ?: JSONObject()
+        val data = cache.getString(key(t),null)?.let { JSONObject(it) } ?: JSONObject()
+        if (!data.has("genre") && data.optInt("revision") < 3) JSONObject() else data
     }
     private fun save(t: Track, data: JSONObject) {
         records[key(t)] = data
@@ -48,31 +57,98 @@ class GenreSearch(context: Context) {
         if (!data.has("genre")) return t
         return t.copy(artist=data.getString("artist"),title=data.getString("title"),catalogGenre=data.getString("genre"),catalogId=data.optLong("id"))
     }
+    // Artist names are frequently joined, or followed by co-artist credits.
+    private fun artists(raw: String) = raw.split(Regex("""(?i)\s*(?:[,،&/+]| feat\.? | ft\.? | x | و )\s*"""))
+        .map(::norm).filter { it.isNotBlank() && it != "نامشخص" }.toSet()
+
+    private fun tidy(s: String) = SongSearch.normalize(s)
+        .replace(Regex("""(?i)(?:^|[\s(\[])(?:feat\.?|ft\.?|featuring)\s+.*"""),"")
+        .replace(Regex("""\s*[\[(]?(?:128|192|256|320)(?:kbps)?[\])]?$"""),"")
+        .replace(Regex("""(?<=[a-z])(?=[A-Z])""")," ").trim().ifBlank { s }
+
     fun match(t: Track, results: List<Track>): Track? {
-        val title = norm(t.title)
-        val artist = norm(t.artist)
+        val title = norm(tidy(t.title))
         if (title.isBlank()) return null
+        val names = artists(t.artist)
         val hits = results.filter { r ->
-            val name = norm(r.title)
+            val candidate = norm(tidy(r.title))
             val who = norm(r.artist)
-            val known = t.artist != "نامشخص"
-            name.isNotEmpty() && who.isNotEmpty() && !r.catalogGenre.isNullOrBlank() &&
-                ((known && ((title == name && artist == who) || (artist == name && title == who))) ||
-                (!known && title in listOf(name,who+name,name+who)))
+            val sameArtist = names.intersect(artists(r.artist)).isNotEmpty()
+            val combined = names.isEmpty() && title in listOf(candidate,who+candidate,candidate+who)
+            val swapped = norm(t.artist) == candidate && title == who
+            candidate.isNotBlank() && who.isNotBlank() && !r.catalogGenre.isNullOrBlank() &&
+                ((title == candidate && sameArtist) || combined || swapped)
         }
-        return hits.distinctBy { norm(it.artist) to it.tags.genre }.singleOrNull()
+        val close = hits.filter { t.durationMs > 0 && it.durationMs > 0 && kotlin.math.abs(it.durationMs-t.durationMs) <= 5000 }
+        return close.ifEmpty { hits }.distinctBy { norm(it.artist) to it.tags.genre }.singleOrNull()
     }
-    fun lookup(t: Track): Long {
-        val query = listOf(t.artist,t.title).filter { it != "نامشخص" }.joinToString(" ").take(150)
-        val data = JSONObject()
-        val now = System.currentTimeMillis()
-        val hit = try { match(t,Explore.search(query,12,true)) } catch (_: Exception) {
-            save(t,JSONObject(record(t).toString()).put("failed",true).put("until",now+900000L))
-            return 60000L
+
+    fun persianMatch(t: Track, songs: List<SongSearch.Song>): Track? {
+        val candidates = songs.mapNotNull { song ->
+            val (artist,title) = Library.names(song.filename)
+            if (artist == "نامشخص") return@mapNotNull null
+            val candidate = t.copy(artist=artist,title=title,catalogGenre="Persian",id=0L)
+            val faTitle = norm(tidy(t.title))
+            if (faTitle.length >= 4 && faTitle.any { it in 'آ'..'ی' } &&
+                faTitle in norm(song.title) && norm(t.artist) in norm(song.title) && t.artist != "نامشخص") {
+                candidate.copy(artist=t.artist,title=t.title)
+            } else candidate
         }
-        if (hit != null) data.put("id",hit.id).put("artist",hit.artist).put("title",hit.title).put("genre",hit.catalogGenre)
-        data.put("until",now + (if (hit == null) 3L else 60L)*86400000L)
-        save(t,if (hit == null && record(t).has("genre")) JSONObject(record(t).toString()).put("until",now+259200000L) else data)
-        return 8000L
+        return match(t,candidates)
+    }
+
+    fun artistMatch(name: String, hits: List<Track>): String? {
+        val exact = hits.filter { norm(name) == norm(it.artist) && !it.catalogGenre.isNullOrBlank() }
+        return exact.mapNotNull { it.catalogGenre }.distinct().singleOrNull()
+    }
+
+    private fun artistGenre(artist: String): String? {
+        if (artist == "نامشخص" || norm(artist).length < 3) return null
+        val key = "artist:" + norm(artist)
+        val now = System.currentTimeMillis()
+        if (cache.getLong(key+":until",0) > now) return cache.getString(key,null)
+        val name = artist.take(100)
+        val genre = artistMatch(artist,Explore.search(name,12,true,true))
+        cache.edit().putString(key,genre).putLong(key+":until",now + (if (genre == null) 3L else 30L)*86400000L).apply()
+        return genre
+    }
+
+    fun lookup(t: Track): Long {
+        val now = System.currentTimeMillis()
+        val title = tidy(t.title).take(150)
+        val query = listOf(t.artist,title).filter { it != "نامشخص" }.joinToString(" ").take(150)
+        var failed = false
+        fun <T> attempt(block: () -> T): T? = try { block() } catch (_: Exception) { failed = true; null }
+        val exact = attempt { match(t,Explore.search(query,15,true)) }
+        val local = if (exact == null && usePersian && enabled) attempt {
+            persianMatch(t,SongSearch.search(title,true).songs)
+        } else null
+        val who = local?.artist ?: t.artist
+        val inferred = if (exact == null && enabled && who != "نامشخص") attempt { artistGenre(who) } else null
+        val data = JSONObject().put("revision",3)
+        val old = record(t)
+        val genre = exact?.catalogGenre ?: inferred
+        val delay = if (failed) 60000L else 8000L
+        when {
+            exact != null || local != null || genre != null -> {
+                data.put("id",exact?.id ?: 0L).put("artist",exact?.artist ?: who)
+                    .put("title",exact?.title ?: local?.title ?: t.title)
+                    .put("genre",genre ?: "Persian")
+                    .put("source",when {
+                        exact != null -> "track"
+                        local != null && inferred != null -> "both"
+                        local != null -> "index"
+                        else -> "artist"
+                    })
+                    .put("until",now + (if (exact != null) 60L else 14L)*86400000L)
+            }
+            failed -> data.put("failed",true).put("until",now+900000L)
+            else -> data.put("until",now+259200000L)
+        }
+        if (old.has("genre") && (!data.has("genre") ||
+            (old.optString("source","track") == "track" && exact == null))) {
+            save(t,JSONObject(old.toString()).put("until",now+259200000L))
+        } else save(t,data)
+        return delay
     }
 }
