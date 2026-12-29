@@ -131,6 +131,7 @@ class Glyph(context: Context, name: String, label: String, var ink: Int, val siz
             "close" -> { line(6,6,18,18); line(6,18,18,6) }
             "shuffle" -> { line(3,6,6,6,17,18,21,18); line(3,18,6,18,9,15);line(14,9,17,6,21,6);line(18,3,21,6,18,9);line(18,15,21,18,18,21) }
             "repeat" -> { line(3,13,3,8,5,6,20,6,17,3);line(17,9,20,6);line(21,11,21,16,19,18,4,18,7,21);line(7,15,4,18) }
+            "menu" -> { line(4,7,20,7); line(4,12,20,12); line(4,17,20,17) }
             "library" -> { line(4,4,4,20);line(9,4,9,20);line(14,5,20,19) }
             "compass" -> { c.drawCircle(12f,12f,10f,pen); line(16,8,14,14,8,16,10,10,16,8) }
             "wave" -> listOf(8,16,22,12,17,7).forEachIndexed { i,h -> bar(i*4f+0.5f,12f-h/2f,3f,h.toFloat()) }

@@ -43,6 +43,14 @@ class MainActivity : Activity() {
     private var stateTotals: Map<LookupState,Int> = emptyMap()
     private var stateTotalsFor: Map<String,LookupState>? = null
     private lateinit var exploreBox: LinearLayout
+    private lateinit var gateBox: LinearLayout
+    private lateinit var gateText: TextView
+    private lateinit var drawer: FrameLayout
+    private lateinit var drawerPanel: LinearLayout
+    private lateinit var profileAvatar: ImageView
+    private lateinit var profileName: TextView
+    private lateinit var profileTaste: TextView
+    private val settingsBox = mutableListOf<TextView>()
     private lateinit var skeletonBox: LinearLayout
     private lateinit var skeletonWave: WaveformView
     private lateinit var skeletonText: TextView
@@ -386,7 +394,35 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloads,completed,Context.RECEIVER_EXPORTED)
         else registerReceiver(downloads,completed)
         requestAudioPermission()
-        Updater.check(this)
+        Updater.check(this) { render() }
+        handleAudioIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) { super.onNewIntent(intent); setIntent(intent); handleAudioIntent(intent) }
+    private fun handleAudioIntent(intent: Intent?) {
+        val uri: Uri = when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> @Suppress("DEPRECATION") intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            else -> null
+        } ?: return
+        io.execute {
+            var name = "آهنگ"; var dur = 0L
+            runCatching { contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) name = it.getString(0) ?: name } }
+            runCatching { val r = android.media.MediaMetadataRetriever()
+                r.setDataSource(this, uri)
+                dur = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE)?.let { if (it.isNotBlank()) name = it }
+                r.release() }
+            val title = name.substringBeforeLast('.').ifBlank { "آهنگ" }
+            val track = Track(-(uri.toString().hashCode().toLong() and 0x7fffffffL), title,
+                "نامشخص", "", dur, System.currentTimeMillis()/1000, 0, 0, uri.toString())
+            handler.post {
+                PlayerService.queue = listOf(track)
+                startService(Intent(this, PlayerService::class.java).setAction("play_at").putExtra("i", 0))
+                open(true)
+            }
+        }
     }
     private var watchdogAt = 0L
     private val watchdog = object : Runnable {
@@ -503,6 +539,15 @@ class MainActivity : Activity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode == 401) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) {
+                runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                profilePrefs().edit().putString("photo", uri.toString()).apply()
+                refreshProfile(); toast("عکس پروفایل عوض شد")
+            }
+            return
+        }
         if (requestCode != 302 && requestCode != 303) return
         val uri = pendingDelete?.let { Uri.parse(it) } ?: return
         if (resultCode != RESULT_OK) { pendingDelete = null; return }
@@ -656,6 +701,7 @@ class MainActivity : Activity() {
     }
 
     private fun explore(append: Boolean = false) {
+        if (Updater.updateRequired) { render(); return }
         if (append && fetching) return
         val version = ++feedVersion
         val genre = exploreStyle
@@ -1023,6 +1069,115 @@ class MainActivity : Activity() {
         background = box(panel,radius); clipToOutline = true
         scaleType = ImageView.ScaleType.CENTER_CROP
     }
+
+    private fun profilePrefs() = getSharedPreferences("nava_profile", MODE_PRIVATE)
+    private fun buildDrawer(): FrameLayout {
+        val wrap = FrameLayout(this).apply { visibility = View.GONE; layoutDirection = View.LAYOUT_DIRECTION_RTL }
+        val scrim = View(this).apply { setBackgroundColor(Color.argb(170,0,0,0))
+            setOnClickListener { closeDrawer() } }
+        wrap.addView(scrim,-1,-1)
+        drawerPanel = row(true).apply {
+            setBackgroundColor(Color.rgb(22,23,32)); setPadding(dp(20),dp(18),dp(20),dp(18))
+            isClickable = true
+        }
+        val headRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        profileAvatar = art(30).apply { setOnClickListener { pickProfilePhoto() } }
+        headRow.put(profileAvatar,64,64); headRow.space(12)
+        val names = row(true)
+        profileName = label("",18,Color.WHITE,true)
+        profileTaste = label("",13,muted)
+        names.put(profileName,-1); names.put(profileTaste,-1)
+        headRow.put(names,0,-2,1f)
+        drawerPanel.put(headRow,-1); drawerPanel.space(8)
+        drawerPanel.put(label("ویرایش اسم و عکس",13,accent,true).apply {
+            setOnClickListener { editProfile() } })
+        drawerPanel.space(18)
+        drawerPanel.put(label("تنظیمات",15,Color.WHITE,true)); drawerPanel.space(8)
+        fun setting(text: () -> String, click: () -> Unit) {
+            val v = label("",14,Color.WHITE).apply {
+                background = box(panel,14); setPadding(dp(14),dp(13),dp(14),dp(13))
+                setOnClickListener { click(); refreshSettings() }
+            }
+            settingsBox.add(v); drawerPanel.put(v,-1); drawerPanel.space(8)
+            v.tag = text
+        }
+        setting({ if (Telemetry.enabled()) "ارسال لاگ: روشن" else "ارسال لاگ: خاموش" }) {
+            Telemetry.setEnabled(!Telemetry.enabled()); render() }
+        setting({ "کیفیت کاور: " + listOf("اقتصادی","معمولی","بالا")[profilePrefs().getInt("coverQuality",1)] }) {
+            val q = (profilePrefs().getInt("coverQuality",1) + 1) % 3
+            profilePrefs().edit().putInt("coverQuality",q).apply(); toast("کیفیت کاور عوض شد") }
+        setting({ if (profilePrefs().getBoolean("headphonePause",true))
+            "مکث با قطع هدفون: روشن" else "مکث با قطع هدفون: خاموش" }) {
+            val on = !profilePrefs().getBoolean("headphonePause",true)
+            profilePrefs().edit().putBoolean("headphonePause",on).apply() }
+        setting({ "بررسی آپدیت" }) { Updater.check(this, true) { render() } }
+        setting({ "پخش‌کننده پیش‌فرض" }) {
+            val opened = runCatching { startActivity(Intent(
+                android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)); true }
+                .getOrDefault(false)
+            if (!opened) runCatching { startActivity(Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + packageName))) }
+            toast("نوا رو به‌عنوان پخش‌کننده موسیقی انتخاب کن")
+        }
+        drawerPanel.put(View(this),-1,0,1f)
+        val ver = runCatching { packageManager.getPackageInfo(packageName,0).versionName }.getOrDefault("")
+        drawerPanel.put(label("نوا نسخه $ver",13,muted))
+        drawerPanel.put(label("موزیک‌پلیر شخصی با اکسپلور بر اساس سلیقه‌ت",12,muted))
+        val lp = FrameLayout.LayoutParams(dp(300),-1).apply { gravity = Gravity.END }
+        wrap.addView(drawerPanel,lp)
+        return wrap
+    }
+    private fun refreshSettings() {
+        settingsBox.forEach { v -> (v.tag as? () -> String)?.let { v.text = it() } }
+    }
+    private fun refreshProfile() {
+        if (!::profileName.isInitialized) return
+        profileName.text = profilePrefs().getString("name","")?.ifBlank { null } ?: "کاربر نوا"
+        val prof = runCatching { recentProfile(tracks, signals) }.getOrNull()
+        val g = prof?.genres?.firstOrNull()?.first; val m = prof?.moods?.firstOrNull()?.first
+        profileTaste.text = listOfNotNull(g,m).joinToString(" · ").ifBlank { "سلیقه‌ت در حال ساخته شدنه" }
+        val photo = profilePrefs().getString("photo","")
+        if (!photo.isNullOrBlank()) io.execute {
+            val bmp = runCatching { contentResolver.openInputStream(Uri.parse(photo))?.use {
+                BitmapFactory.decodeStream(it) } }.getOrNull()
+            if (bmp != null) handler.post { profileAvatar.setImageBitmap(bmp) }
+            else handler.post { profileAvatar.setImageBitmap(Cover.placeholder("نوا","",300)) }
+        } else profileAvatar.setImageBitmap(Cover.placeholder("نوا","",300))
+        refreshSettings()
+    }
+    private fun openDrawer() {
+        refreshProfile()
+        drawer.visibility = View.VISIBLE; drawer.alpha = 0f
+        drawerPanel.translationX = -dp(320).toFloat()
+        drawer.animate().alpha(1f).setDuration(180).start()
+        drawerPanel.animate().translationX(0f).setDuration(240)
+            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    }
+    private fun closeDrawer() {
+        drawerPanel.animate().translationX(-dp(320).toFloat()).setDuration(200).start()
+        drawer.animate().alpha(0f).setDuration(200)
+            .withEndAction { drawer.visibility = View.GONE; drawer.alpha = 1f }.start()
+    }
+    private fun pickProfilePhoto() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        runCatching { startActivityForResult(i, 401) }
+    }
+    private fun editProfile() {
+        val input = EditText(this).apply {
+            setText(profilePrefs().getString("name","")); hint = "اسمت"
+            setTextColor(Color.WHITE); setHintTextColor(muted)
+        }
+        AlertDialog.Builder(this).setTitle("پروفایل نوا").setView(input)
+            .setPositiveButton("ذخیره") { _,_ ->
+                profilePrefs().edit().putString("name", input.text.toString().trim()).apply()
+                refreshProfile() }
+            .setNeutralButton("عکس پروفایل") { _,_ -> pickProfilePhoto() }
+            .setNegativeButton("لغو", null).show()
+    }
     private fun buildUi() {
         val root = FrameLayout(this).apply { setBackgroundColor(bg); layoutDirection = View.LAYOUT_DIRECTION_RTL }
         val main = row(true)
@@ -1034,6 +1189,7 @@ class MainActivity : Activity() {
         head.put(titles,0,-2,1f)
         head.put(label("نوا",21,accent,true))
         head.space(6); head.put(icon("wave","",accent,28),30,44)
+        head.space(2); head.put(icon("menu","منو",Color.WHITE,24) { openDrawer() },44,44)
         main.put(head,-1)
         filters = row().apply { setPadding(dp(16),0,dp(16),0) }
         filtersBar = HorizontalScrollView(this).apply {
@@ -1043,6 +1199,23 @@ class MainActivity : Activity() {
         exploreBox = row(true).apply { visibility = View.GONE }
         buildExploreBox()
         main.put(exploreBox,-1)
+        gateBox = row(true).apply {
+            visibility = View.GONE; gravity = Gravity.CENTER
+            setPadding(dp(28),dp(36),dp(28),dp(28))
+        }
+        gateBox.put(icon("wave","",accent,44),64,64)
+        gateBox.put(label("اول نوا رو آپدیت کن",21,Color.WHITE,true))
+        gateText = label("",14,muted).apply { gravity = Gravity.CENTER }
+        gateBox.put(gateText,-1)
+        gateBox.space(14)
+        gateBox.put(label("دانلود و نصب آپدیت",15,bg,true).apply {
+            gravity = Gravity.CENTER; background = box(accent,24)
+            setPadding(dp(26),dp(13),dp(26),dp(13))
+            setOnClickListener { Updater.startUpdate(this@MainActivity) }
+        })
+        gateBox.space(10)
+        gateBox.put(label("آهنگ‌های گوشی و پخش همیشه کار می‌کنن؛ فقط اکسپلور تا آپدیت بسته‌ست.",12,muted).apply { gravity = Gravity.CENTER })
+        main.put(gateBox,-1)
         skeletonBox = row(true).apply {
             visibility = View.GONE; setPadding(dp(20), dp(14), dp(20), dp(8))
         }
@@ -1179,12 +1352,15 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     if (tab == index) { if (adapter.count > 0) list.smoothScrollToPosition(0) }
                     else { tab = index; render(true) }
-                    if (index == 1 && suggestions.isEmpty()) explore()
+                    if (index == 1) Updater.check(this@MainActivity) { req ->
+                        if (!req && suggestions.isEmpty()) explore() else render() }
                 }
             },0,62,1f)
         }
         main.put(bottom,-1)
         root.addView(main,-1,-1)
+        drawer = buildDrawer()
+        root.addView(drawer,-1,-1)
         searchOverlay = buildSearchOverlay()
         root.addView(searchOverlay,-1,-1)
         fun bgLayer() = ImageView(this).apply {
@@ -1206,6 +1382,7 @@ class MainActivity : Activity() {
             val top = insets.systemWindowInsetTop; val bottom = insets.systemWindowInsetBottom
             main.setPadding(0, top, 0, bottom)
             searchOverlay.setPadding(dp(16), top + dp(10), dp(16), bottom)
+            drawerPanel.setPadding(dp(20), top + dp(18), dp(20), bottom + dp(18))
             nowPlaying.setPadding(dp(16), top, dp(16), bottom + dp(12))
             insets
         }
@@ -1214,7 +1391,7 @@ class MainActivity : Activity() {
     }
     private fun refreshSkeleton() {
         if (!::skeletonBox.isInitialized) return
-        val show = tab == 1 && fetching && suggestions.isEmpty()
+        val show = tab == 1 && !Updater.updateRequired && fetching && suggestions.isEmpty()
         if (show && skeletonBox.visibility != View.VISIBLE) {
             skeletonText.text = if (activePhase.isNotEmpty())
                 "در حال ساختن پلی‌لیست «$activePhase»…" else "در حال چیدن آهنگ‌ها بر اساس سلیقه‌ت…"
@@ -1253,6 +1430,7 @@ class MainActivity : Activity() {
     private fun status() {
         refreshSkeleton()
         tasteText.text = when {
+            tab == 1 && Updater.updateRequired -> "برای اکسپلور اول آپدیت کن"
             tab == 1 && fetching && loadingMore -> "در حال گرفتن آهنگ‌های بیشتر…"
             tab == 1 && exhausted -> "پیشنهاد تازه‌ای نمانده، دوباره تازه‌سازی کن"
             tab == 1 && feedError -> "برای ادامه روی «تلاش دوباره» بزن"
@@ -1297,7 +1475,8 @@ class MainActivity : Activity() {
             g.ink = if (index == tab) accent else muted
             g.invalidate(); t.setTextColor(g.ink)
         }
-        val all = if (tab == 0) tracks else suggestions.map { it.track }
+        val all = if (tab == 0) tracks else if (Updater.updateRequired) emptyList()
+            else suggestions.map { it.track }
         val genres = all.groupingBy { it.tags.genre }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
         val chosen = if (tab == 0) filter else ""
         if (tab == 0 && chosen !in genres) filter = ""
@@ -1345,7 +1524,15 @@ class MainActivity : Activity() {
         // gap above the search box in the screenshot
         if (::filtersBar.isInitialized)
             filtersBar.visibility = if (tab == 1 && !feedError) View.GONE else View.VISIBLE
+        val gated = tab == 1 && Updater.updateRequired
+        if (::gateBox.isInitialized) {
+            gateBox.visibility = if (gated) View.VISIBLE else View.GONE
+            if (gated) gateText.text = "نسخه ${Updater.remoteName} آماده‌ست" +
+                if (Updater.remoteNotes.isNotBlank()) "\n${Updater.remoteNotes}" else ""
+            if (gated) { exploreBox.visibility = View.GONE; skeletonBox.visibility = View.GONE }
+        }
         refreshExploreBox()
+        if (gated) exploreBox.visibility = View.GONE
         status()
         adapter.notifyDataSetChanged()
         if (reset && adapter.count > 0) list.setSelection(0)
@@ -1660,6 +1847,7 @@ class MainActivity : Activity() {
     }
     override fun onBackPressed() {
         when {
+            ::drawer.isInitialized && drawer.visibility == View.VISIBLE -> closeDrawer()
             nowPlaying.visibility == View.VISIBLE -> open(false)
             ::searchOverlay.isInitialized && searchOverlay.visibility == View.VISIBLE -> closeSearch()
             else -> super.onBackPressed()
@@ -1691,7 +1879,8 @@ class MainActivity : Activity() {
         npSeek.setState(PlayerService.loading || PlayerService.buffering, PlayerService.playing)
         // hi-res target in raw pixels (screen width), not dp: dp(1080) was
         // ~3000px and made cover loads average 685ms
-        val hiRes = minOf(resources.displayMetrics.widthPixels, 1080)
+        val hiRes = minOf(resources.displayMetrics.widthPixels,
+            when (profilePrefs().getInt("coverQuality", 1)) { 0 -> 540; 2 -> 1440; else -> 1080 })
         loadArt(t,miniArt,true,dp(144)); loadArt(t,npArt,false,hiRes)
         paintNpBackground(t,artCache[t.key + "@" + hiRes] ?: artCache[t.key + "@" + dp(168)])
         // preload next track's cover once so skipping feels instant

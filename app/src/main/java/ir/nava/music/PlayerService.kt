@@ -137,6 +137,8 @@ class PlayerService : Service() {
         runCatching { am.requestAudioFocus(req) }
     }
     private fun pauseForDisconnect(reason: String) {
+        if (reason != "audio_focus_loss" &&
+            !getSharedPreferences("nava_profile", MODE_PRIVATE).getBoolean("headphonePause", true)) return
         if (!playing && !loading) return
         pausedByDisconnect = true
         wantPlay = false

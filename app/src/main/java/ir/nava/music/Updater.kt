@@ -38,6 +38,12 @@ object Updater {
     const val VERSION_URL = "https://hello.saow.dpdns.org/nava/version.json"
     private val io = Executors.newSingleThreadExecutor()
     @Volatile private var checking = false
+    @Volatile var updateRequired = false; private set
+    @Volatile var remoteName = ""; private set
+    @Volatile var remoteNotes = ""; private set
+    private var apkUrl = ""; private var apkSha = ""
+    private var lastCheckAt = 0L
+    fun startUpdate(act: Activity) { if (apkUrl.isNotBlank()) download(act, apkUrl, apkSha) else check(act, true) }
 
     fun isNewer(remote: Int, local: Int) = remote > local
     fun sha256(f: File): String {
@@ -49,36 +55,42 @@ object Updater {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    fun check(act: Activity) {
-        if (checking) return; checking = true
+    fun check(act: Activity, manual: Boolean = false, onDone: ((Boolean) -> Unit)? = null) {
+        if (checking) { onDone?.invoke(updateRequired); return }
+        if (!manual && System.currentTimeMillis() - lastCheckAt < 60_000) { onDone?.invoke(updateRequired); return }
+        checking = true; lastCheckAt = System.currentTimeMillis()
         io.execute {
             try {
                 val conn = URL(VERSION_URL).openConnection() as HttpURLConnection
                 conn.connectTimeout = 8000; conn.readTimeout = 8000
                 conn.setRequestProperty("Cache-Control", "no-cache")
-                if (conn.responseCode != 200) return@execute
+                if (conn.responseCode != 200) { act.runOnUiThread { onDone?.invoke(updateRequired) }; return@execute }
                 val j = JSONObject(conn.inputStream.bufferedReader().readText())
                 val remote = j.optInt("versionCode", 0)
                 val local = act.packageManager.getPackageInfo(act.packageName, 0).longVersionCode.toInt()
                 Telemetry.log("update_check", JSONObject().put("local", local).put("remote", remote)
                     .put("available", isNewer(remote, local)))
-                if (!isNewer(remote, local)) return@execute
-                val name = j.optString("versionName", "")
-                val notes = j.optString("notesFa", "")
-                val apkUrl = j.optString("apkUrl", "")
-                val sha = j.optString("sha256", "")
-                if (apkUrl.isBlank()) return@execute
+                updateRequired = isNewer(remote, local)
+                if (!updateRequired) { act.runOnUiThread { onDone?.invoke(false)
+                    if (manual) Toast.makeText(act, "نوا به‌روزه ✓", Toast.LENGTH_SHORT).show() }; return@execute }
+                val name = j.optString("versionName", ""); remoteName = name
+                val notes = j.optString("notesFa", ""); remoteNotes = notes
+                apkUrl = j.optString("apkUrl", ""); apkSha = j.optString("sha256", "")
+                if (apkUrl.isBlank()) { updateRequired = false; act.runOnUiThread { onDone?.invoke(false) }; return@execute }
+                act.runOnUiThread { onDone?.invoke(true) }
                 act.runOnUiThread {
                     if (act.isFinishing) return@runOnUiThread
                     AlertDialog.Builder(act)
                         .setTitle("نسخه جدید نوا آماده‌ست 🎵")
                         .setMessage("نسخه $name\n$notes\n\nدانلود خودکار انجام می‌شه؛ فقط آخرش یک بار تأیید نصب می‌زنی.")
-                        .setPositiveButton("دانلود و نصب") { _, _ -> download(act, apkUrl, sha) }
+                        .setPositiveButton("دانلود و نصب") { _, _ -> download(act, apkUrl, apkSha) }
                         .setNegativeButton("بعداً", null)
                         .show()
                 }
             } catch (_: Exception) {
-                // offline / server down: stay silent, retry next launch
+                // offline: never block explore on a failed check
+                act.runOnUiThread { onDone?.invoke(updateRequired)
+                    if (manual) Toast.makeText(act, "چک آپدیت نشد؛ اینترنت رو ببین", Toast.LENGTH_SHORT).show() }
             } finally { checking = false }
         }
     }
