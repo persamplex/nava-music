@@ -722,13 +722,14 @@ class MainActivity : Activity() {
         val personal = if (catalog.enabled) tracks else emptyList()
         feedWorker.execute {
             if (version != feedVersion) return@execute
+            val profile = recentProfile(if (genre.isEmpty()) personal else personal.filter { it.tags.genre == genre },signals)
             val session = previous ?: run {
-                val profile = recentProfile(if (genre.isEmpty()) personal else personal.filter { it.tags.genre == genre },signals)
                 val terms = (phaseTerms + Explore.terms(profile,genre))
                     .distinctBy { ArtistNames.primary(it) }
                     .sortedBy { ArtistNames.primary(it) in previousArtists }
                 Explore.Feed(genre,profile,terms)
             }
+            session.loadSeen(signals)
             val library = KnownSongs(known)
             var requests = 0
             var ended = false
@@ -738,16 +739,25 @@ class MainActivity : Activity() {
             // (was sequential with 3.2s pacing = 12s+ per page)
             val pool = Executors.newFixedThreadPool(3)
             try {
-                while (session.available(avoid) < 10 && requests < 6) {
+                var expandRound = 0
+                while (session.available(avoid) < 10 && requests < 18) {
                     if (version != feedVersion) return@execute
-                    val batch = mutableListOf<String>()
-                    while (batch.size < 3 && requests + batch.size < 6) {
+                    val batch = mutableListOf<Pair<String, Int>>()
+                    while (batch.size < 3 && requests + batch.size < 18) {
                         val term = session.nextTerm() ?: break
                         if (term !in batch) batch.add(term)
                     }
-                    if (batch.isEmpty()) { ended = true; break }
-                    val futures = batch.map { term ->
-                        pool.submit<List<Track>> { Explore.search(term, 50) }
+                    if (batch.isEmpty()) {
+                        // truly endless: fresh seeds + deeper catalog pages,
+                        // never repeat the same list
+                        if (expandRound >= 3 ||
+                            session.expand(Explore.moreTerms(profile, genre, expandRound)) == 0) {
+                            ended = true; break
+                        }
+                        expandRound++; continue
+                    }
+                    val futures = batch.map { (term, off) ->
+                        pool.submit<List<Track>> { Explore.search(term, 50, offset = off) }
                     }
                     var failed = false
                     futures.forEachIndexed { i, f ->
@@ -767,6 +777,8 @@ class MainActivity : Activity() {
                 fetching = false
                 val next = removeLocal(page).filterNot { signals.isDismissed(it.track.key) }
                 if (next.isNotEmpty()) {
+                    // shown = seen forever: explore never repeats this list
+                    signals.markExploreSeen(next.map { it.track })
                     if (append && PlayerService.current?.isPreview == true && PlayerService.queue == suggestions.map { it.track }) {
                         PlayerService.queue = PlayerService.queue + next.map { it.track }
                     }

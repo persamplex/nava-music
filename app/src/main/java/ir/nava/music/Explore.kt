@@ -14,17 +14,17 @@ object Explore {
     @Volatile var lastFetchMs = 0L
     private const val CACHE_TTL_MS = 15 * 60_000L
     @Volatile var sourceStats: Map<String, String> = emptyMap()
-    internal fun search(term: String, limit: Int = 25, metadataOnly: Boolean = false, artistsOnly: Boolean = false): List<Track> {
-        if (!metadataOnly && !artistsOnly) return searchMulti(term, limit)
-        return searchItunes(term, limit, metadataOnly, artistsOnly)
+    internal fun search(term: String, limit: Int = 25, metadataOnly: Boolean = false, artistsOnly: Boolean = false, offset: Int = 0): List<Track> {
+        if (!metadataOnly && !artistsOnly) return searchMulti(term, limit, offset)
+        return searchItunes(term, limit, metadataOnly, artistsOnly, offset)
     }
     /** Parallel race iTunes + Deezer (legal preview catalogs), merge/dedupe. */
-    private fun searchMulti(term: String, limit: Int): List<Track> {
+    private fun searchMulti(term: String, limit: Int, offset: Int = 0): List<Track> {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
         val t0 = System.currentTimeMillis()
         try {
-            val f1 = pool.submit<List<Track>> { runCatching { searchItunes(term, limit, false, false) }.getOrDefault(emptyList()) }
-            val f2 = pool.submit<List<Track>> { runCatching { searchDeezer(term, limit) }.getOrDefault(emptyList()) }
+            val f1 = pool.submit<List<Track>> { runCatching { searchItunes(term, limit, false, false, offset) }.getOrDefault(emptyList()) }
+            val f2 = pool.submit<List<Track>> { runCatching { searchDeezer(term, limit, offset) }.getOrDefault(emptyList()) }
             val a = runCatching { f1.get(9, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList())
             val b = runCatching { f2.get(9, java.util.concurrent.TimeUnit.SECONDS) }.getOrDefault(emptyList())
             sourceStats = mapOf("itunes" to a.size.toString(), "deezer" to b.size.toString(),
@@ -40,8 +40,8 @@ object Explore {
             return out
         } finally { pool.shutdown() }
     }
-    private fun searchDeezer(term: String, limit: Int): List<Track> {
-        val url = "https://api.deezer.com/search?limit=$limit&q=" + URLEncoder.encode(term, "UTF-8")
+    private fun searchDeezer(term: String, limit: Int, offset: Int = 0): List<Track> {
+        val url = "https://api.deezer.com/search?limit=$limit&index=$offset&q=" + URLEncoder.encode(term, "UTF-8")
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 6000; conn.readTimeout = 8000
         conn.setRequestProperty("User-Agent", "Nava/2.9")
@@ -63,11 +63,11 @@ object Explore {
         }
         return out
     }
-    private fun searchItunes(term: String, limit: Int = 25, metadataOnly: Boolean = false, artistsOnly: Boolean = false): List<Track> {
+    private fun searchItunes(term: String, limit: Int = 25, metadataOnly: Boolean = false, artistsOnly: Boolean = false, offset: Int = 0): List<Track> {
         val entity = if (artistsOnly) "musicArtist" else "song"
-        val url = "https://itunes.apple.com/search?media=music&entity=$entity&limit=$limit&term=" +
+        val url = "https://itunes.apple.com/search?media=music&entity=$entity&limit=$limit&offset=$offset&term=" +
             URLEncoder.encode(term, "UTF-8")
-        val cacheKey = "$entity|$limit|${term.lowercase().trim()}"
+        val cacheKey = "$entity|$limit|$offset|${term.lowercase().trim()}"
         cache[cacheKey]?.let { (at, hit) ->
             if (System.currentTimeMillis() - at < CACHE_TTL_MS) { cacheHits++; return hit }
         }
@@ -156,10 +156,21 @@ object Explore {
             .distinctBy(ArtistNames::primary)
     }
 
+    /** Fresh seeds when a phase runs dry: deeper profile artists, similar
+        artists and genre terms the first round never tried. */
+    fun moreTerms(profile: Profile, genre: String, round: Int): List<String> {
+        val g = genre.ifEmpty { profile.genres.firstOrNull()?.first ?: "رپ فارسی" }
+        val deep = profile.artists.drop(6 + round * 10).take(14).map { it.first }
+        val similar = KB.similarArtists(g).shuffled()
+        val seedTerms = seeds[g]?.split('|') ?: seeds[g.removeSuffix(" خارجی")]?.split('|') ?: emptyList()
+        val moodTerms = profile.moods.take(3).map { "$g ${it.first}" }
+        return (deep + similar + seedTerms + moodTerms + listOf(g)).distinctBy(ArtistNames::primary)
+    }
+
     /** One independently shuffled queue per refresh. Used only by the feed worker. */
     class Feed(val genre: String, private val profile: Profile, initial: List<String>) {
-        private val queries = ArrayDeque(initial)
-        private val queued = initial.map(ArtistNames::primary).toMutableSet()
+        private val queries = ArrayDeque(initial.map { it to 0 })
+        private val queued = initial.map { ArtistNames.primary(it) + "@0" }.toMutableSet()
         private val pool = linkedMapOf<String,Suggestion>()
         private val credits = mutableMapOf<String,Set<String>>()
         private val history = ArrayDeque<Set<String>>()
@@ -177,6 +188,11 @@ object Explore {
         }
         private fun identity(t: Track) = SongSearch.normalize(t.key).lowercase()
             .replace("ي","ی").replace("ك","ک").replace(" ","")
+        private fun seenIdentity(t: Track) = ArtistNames.primary(t.artist) + "|" +
+            SongSearch.normalize(t.title).lowercase().replace(" ", "")
+        // loaded once per feed; MainActivity persists every shown page
+        @Volatile private var persistentSeen: Set<String> = emptySet()
+        fun loadSeen(signals: Signals) { persistentSeen = signals.exploreSeen() }
         fun add(found: List<Track>, library: KnownSongs, signals: Signals) {
             for (t in found) {
                 val style = t.tags.genre
@@ -203,6 +219,7 @@ object Explore {
                 }
                 val key = identity(t)
                 if (key in seen || (t.id > 0 && t.id in ids) || library.contains(t) ||
+                    t.key in persistentSeen || seenIdentity(t) in persistentSeen ||
                     signals.isDismissed(t.key) || signals.isDisliked(t.key)) { reject("duplicate_or_known"); continue }
                 val affinity = profile.genres.take(4).indexOfFirst { it.first == style }
                 val genreWeight = profile.genres.getOrNull(affinity)?.second ?: 0.0
@@ -220,13 +237,21 @@ object Explore {
                 pool[key] = Suggestion(t, style, score)
                 // no feedback loop: only queue known/profile artists, never junk
                 if (knownArtist) for (artist in t.artist.split(" & ", ", ")) {
-                    if (artist.length in 2..80 && artist != "نامشخص" && queued.add(ArtistNames.primary(artist)))
-                        queries.addLast(artist)
+                    if (artist.length in 2..80 && artist != "نامشخص" && queued.add(ArtistNames.primary(artist) + "@0"))
+                        queries.addLast(artist to 0)
                 }
             }
         }
-        fun retry(term: String) { queries.addLast(term) }
+        fun retry(term: Pair<String, Int>) { queries.addLast(term) }
         fun nextTerm() = queries.removeFirstOrNull()
+        /** Queue fresh seeds + deeper pages of known artists. Returns added count. */
+        fun expand(terms: List<String>): Int {
+            var added = 0
+            for (term in terms) for (off in listOf(0, 50, 100)) {
+                if (queued.add(ArtistNames.primary(term) + "@" + off)) { queries.addLast(term to off); added++ }
+            }
+            return added
+        }
         // A large catalog from one search is still just one choice.
         fun available(recent: Set<String>): Int {
             val used = history.flatten().toMutableSet()

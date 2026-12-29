@@ -206,7 +206,8 @@ class Signals(ctx: Context) {
         bump("artist:" + ArtistNames.primary(artist), "dislikeArtist", by)
     }
 
-    /** Downloaded songs are full taste: strongest signal, stored as taste entries. */
+    /** Downloaded songs are only a weak hint: people sometimes download junk.
+        Like / complete / repeat are much stronger signals than a download. */
     data class Downloaded(val artist: String, val genre: String, val moods: List<String>,
                           val styles: List<String>, val at: Long, val title: String = "")
     @Synchronized fun recordDownload(t: Track) {
@@ -223,7 +224,7 @@ class Signals(ctx: Context) {
             .put("styles", org.json.JSONArray(t.tags.styles)).put("at", System.currentTimeMillis()))
         while (arr.length() > 200) arr.remove(0)
         bump(t.key, "downloaded")
-        setRating(t.key, 1)
+        // NOT a like: downloading alone must not mark the song as liked.
         save()
     }
     @Synchronized fun downloaded(): List<Downloaded> {
@@ -289,7 +290,25 @@ class Signals(ctx: Context) {
         return linkedMapOf(
             "libraryRecency" to library, "playsComplete" to plays,
             "repeatStay" to repeatStay, "likes" to likes, "dislikes" to dislikes,
-            "skips" to skips, "downloads" to downloaded().size * 5.0)
+            "skips" to skips, "downloads" to downloaded().size * 0.8)
+    }
+    /** Persistent explore history: shown/heard suggestions never repeat. */
+    @Synchronized fun exploreSeen(): Set<String> {
+        val arr = data.optJSONArray("exploreSeen") ?: return emptySet()
+        return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { v -> v.isNotBlank() } }.toSet()
+    }
+    @Synchronized fun markExploreSeen(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val arr = data.optJSONArray("exploreSeen") ?: org.json.JSONArray().also { data.put("exploreSeen", it) }
+        val have = exploreSeen().toMutableSet()
+        for (t in tracks) {
+            val id = ArtistNames.primary(t.artist) + "|" +
+                SongSearch.normalize(t.title).lowercase().replace(" ", "")
+            if (have.add(id)) arr.put(id)
+            if (have.add(t.key)) arr.put(t.key)
+        }
+        while (arr.length() > 6000) arr.remove(0)
+        save()
     }
     @Synchronized fun isDismissed(key: String) = (data.optJSONObject(key)?.optDouble("dismiss", 0.0) ?: 0.0) > 0
 
@@ -316,7 +335,7 @@ class Signals(ctx: Context) {
             listen += 0.6 * ln(1 + plays) + 1.0 * ln(1 + completes) +
                 1.8 * ln(1 + repeats) + 0.8 * ln(1 + stayed) +
                 (when (rating(t.key)) { 1 -> 2.0; -1 -> -3.5; else -> 0.0 }) +
-                5.0 * ln(1 + e.optDouble("downloaded", 0.0)) - 0.9 * ln(1 + skips)
+                0.8 * ln(1 + e.optDouble("downloaded", 0.0)) - 0.9 * ln(1 + skips)
             // آخرین پخش نزدیک = فاز فعلی کاربر
             val last = e.optLong("last", 0)
             if (last > 0) {
@@ -363,10 +382,11 @@ fun recentProfile(tracks: List<Track>, signals: Signals): Profile {
             if (canon.isNotBlank()) { a[canon] = (a[canon] ?: 0.0) + w; display.putIfAbsent(canon, t.artist) }
         }
     }
-    // Downloaded songs = full taste: strongest source, up to ~35% of profile.
+    // Downloads are a weak, capped hint (max ~10% of profile, needs many
+    // downloads to reach even that): a download is not proof of taste.
     val dl = signals.downloaded()
     if (dl.isNotEmpty()) {
-        val share = 0.35 * minOf(1.0, dl.size / 3.0)
+        val share = 0.10 * minOf(1.0, dl.size / 8.0)
         val nowMs = System.currentTimeMillis()
         val scores = dl.map { exp(-max(0.0, (nowMs - it.at) / 86400000.0) / 90.0) }
         val sum = scores.sum()

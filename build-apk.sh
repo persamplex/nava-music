@@ -2,6 +2,7 @@
 set -e
 export JAVA_HOME=$HOME/workspace/android-tools/jdk17
 export PATH=$JAVA_HOME/bin:$PATH
+export JAVA_OPTS="-Xmx3g"
 SDK=$HOME/workspace/android-tools/sdk
 BT=$SDK/build-tools/34.0.0
 AJ=$SDK/platforms/android-34/android.jar

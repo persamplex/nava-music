@@ -232,6 +232,7 @@ class PlayerService : Service() {
                 Telemetry.log("signal", Telemetry.track(t).put("signal", "repeat"))
             }
             sig.bump(t.key, "plays")
+            if (t.isPreview) sig.markExploreSeen(listOf(t))
         }
         lastKey = t.key
         try {
