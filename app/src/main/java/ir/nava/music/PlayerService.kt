@@ -39,6 +39,7 @@ class PlayerService : Service() {
         var errorKey: String? = null
         var shuffle = false
         var repeatOne = false
+        @Volatile var onQueueEnd: (() -> Unit)? = null
         var listener: (() -> Unit)? = null
         var signals: Signals? = null
         private var instance: PlayerService? = null
@@ -353,6 +354,12 @@ class PlayerService : Service() {
         lastSkipAt = nowSkip
         if (!auto) recordStay(completed = false)
         lastEndAt = System.currentTimeMillis()
+        // Explore/preview queue never wraps to the same list: at the end
+        // ask for a fresh refill instead of repeating from the top.
+        if (!shuffle && index >= queue.size - 1 && queue.any { it.isPreview }) {
+            playing = false; loading = false; update()
+            onQueueEnd?.invoke(); return
+        }
         index = if (shuffle && queue.size > 1) {
             var n = index; while (n == index) n = Random.nextInt(queue.size); n
         } else (index + 1) % queue.size

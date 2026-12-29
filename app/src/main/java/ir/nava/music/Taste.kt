@@ -306,8 +306,10 @@ class Signals(ctx: Context) {
                 SongSearch.normalize(t.title).lowercase().replace(" ", "")
             if (have.add(id)) arr.put(id)
             if (have.add(t.key)) arr.put(t.key)
+            for (k in ArtistNames.seenKeys(t.artist, t.title))
+                if (have.add(k)) arr.put(k)
         }
-        while (arr.length() > 6000) arr.remove(0)
+        while (arr.length() > 20000) arr.remove(0)
         save()
     }
     @Synchronized fun isDismissed(key: String) = (data.optJSONObject(key)?.optDouble("dismiss", 0.0) ?: 0.0) > 0

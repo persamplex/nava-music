@@ -704,6 +704,7 @@ class MainActivity : Activity() {
     }
 
     private fun explore(append: Boolean = false) {
+        PlayerService.onQueueEnd = { handler.post { if (tab == 1 && !searchMode) explore(true) } }
         if (Updater.updateRequired) { render(); return }
         if (append && fetching) return
         val version = ++feedVersion
@@ -779,8 +780,11 @@ class MainActivity : Activity() {
                 if (next.isNotEmpty()) {
                     // shown = seen forever: explore never repeats this list
                     signals.markExploreSeen(next.map { it.track })
-                    if (append && PlayerService.current?.isPreview == true && PlayerService.queue == suggestions.map { it.track }) {
+                    if (append && PlayerService.current?.isPreview == true) {
+                        val have = PlayerService.queue.map {
+                            ArtistNames.seenKeys(it.artist, it.title) }.flatten().toSet()
                         PlayerService.queue = PlayerService.queue + next.map { it.track }
+                            .filter { t -> ArtistNames.seenKeys(t.artist, t.title).none { it in have } }
                     }
                     suggestions = if (append) suggestions + next else next
                 }

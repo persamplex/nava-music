@@ -33,7 +33,7 @@ object Explore {
             // interleave, prefer entries with preview+cover (both sources qualify)
             for (i in 0 until maxOf(a.size, b.size)) {
                 for (t in listOfNotNull(a.getOrNull(i), b.getOrNull(i))) {
-                    val k = ArtistNames.primary(t.artist) + "|" + t.title.lowercase().trim()
+                    val k = ArtistNames.seenKeys(t.artist, t.title).firstOrNull() ?: t.key
                     if (seen.add(k)) out.add(t)
                 }
             }
@@ -140,7 +140,11 @@ object Explore {
         fun localize(g: String) = if (fa) when (g) {
             "رپ" -> "رپ فارسی"; "پاپ" -> "پاپ فارسی"; "راک" -> "راک فارسی"; else -> g
         } else g
-        val styles = if (genre.isNotEmpty()) listOf(genre) else
+        val dominant = profile.genres.firstOrNull()?.takeIf {
+            val total = profile.genres.sumOf { g -> g.second }
+            total > 0 && it.second / total >= 0.5 }?.first
+        val styles = if (genre.isNotEmpty()) listOf(genre)
+            else if (dominant != null) listOf(localize(dominant)) else
             profile.genres.take(3).filter { it.second >= profile.genres.first().second * 0.20 }
                 .map { localize(it.first) }
                 .filter { !fa || it.endsWith("فارسی") || it == "سنتی" }
@@ -159,7 +163,7 @@ object Explore {
     /** Fresh seeds when a phase runs dry: deeper profile artists, similar
         artists and genre terms the first round never tried. */
     fun moreTerms(profile: Profile, genre: String, round: Int): List<String> {
-        val g = genre.ifEmpty { profile.genres.firstOrNull()?.first ?: "رپ فارسی" }
+        val g = genre.ifEmpty { profile.genres.firstOrNull()?.first ?: "رپ فارسی" } // dominant genre only, never drift
         val deep = profile.artists.drop(6 + round * 10).take(14).map { it.first }
         val similar = KB.similarArtists(g).shuffled()
         val seedTerms = seeds[g]?.split('|') ?: seeds[g.removeSuffix(" خارجی")]?.split('|') ?: emptyList()
@@ -179,6 +183,13 @@ object Explore {
         private var faCount = 0; private var otherCount = 0
         val rejected = mutableMapOf<String, Int>()
         private fun reject(reason: String) { rejected[reason] = (rejected[reason] ?: 0) + 1 }
+        // Genre guard: a phase/default feed never drifts to another genre
+        // when its own runs dry. Dominant taste genre (>=50%) locks the feed.
+        private val guardGenre: String = genre.ifEmpty {
+            val total = profile.genres.sumOf { it.second }
+            val top = profile.genres.firstOrNull()
+            if (top != null && total > 0 && top.second / total >= 0.5) top.first else ""
+        }
         private val genericTitles = setOf("ahang jadid", "آهنگ جدید", "new song", "unknown",
             "untitled", "demo", "test", "track", "نامشخص")
         private fun genericTitle(title: String): Boolean {
@@ -186,17 +197,16 @@ object Explore {
             return t in genericTitles || t.matches(Regex("""(?i)(ahang jadid|آهنگ جدید|new song|track|untitled|unknown|demo|test)[\s\d._-]*""")) ||
                 t.length < 2
         }
-        private fun identity(t: Track) = SongSearch.normalize(t.key).lowercase()
-            .replace("ي","ی").replace("ك","ک").replace(" ","")
-        private fun seenIdentity(t: Track) = ArtistNames.primary(t.artist) + "|" +
-            SongSearch.normalize(t.title).lowercase().replace(" ", "")
+        private fun identity(t: Track) =
+            ArtistNames.seenKeys(t.artist, t.title).firstOrNull() ?: t.key
+        private fun seenKeysOf(t: Track) = ArtistNames.seenKeys(t.artist, t.title)
         // loaded once per feed; MainActivity persists every shown page
         @Volatile private var persistentSeen: Set<String> = emptySet()
         fun loadSeen(signals: Signals) { persistentSeen = signals.exploreSeen() }
         fun add(found: List<Track>, library: KnownSongs, signals: Signals) {
             for (t in found) {
                 val style = t.tags.genre
-                if (genre.isNotEmpty() && style != genre) { reject("genre_mismatch"); continue }
+                if (guardGenre.isNotEmpty() && style != guardGenre) { reject("genre_guard"); continue }
                 // --- quality gate: no placeholder junk in explore ---
                 if (genericTitle(t.title)) { reject("generic_title"); continue }
                 if (isRemix(t)) { reject("remix"); continue }
@@ -218,8 +228,9 @@ object Explore {
                     if (!knownArtist) { reject("foreign_unknown_artist"); continue }
                 }
                 val key = identity(t)
-                if (key in seen || (t.id > 0 && t.id in ids) || library.contains(t) ||
-                    t.key in persistentSeen || seenIdentity(t) in persistentSeen ||
+                val keys = seenKeysOf(t)
+                if (keys.any { it in seen } || (t.id > 0 && t.id in ids) || library.contains(t) ||
+                    t.key in persistentSeen || keys.any { it in persistentSeen } ||
                     signals.isDismissed(t.key) || signals.isDisliked(t.key)) { reject("duplicate_or_known"); continue }
                 val affinity = profile.genres.take(4).indexOfFirst { it.first == style }
                 val genreWeight = profile.genres.getOrNull(affinity)?.second ?: 0.0
@@ -230,7 +241,7 @@ object Explore {
                     1.5 * signals.artistDislikes(t.artist) +
                     kotlin.random.Random.nextDouble(1.5)
                 if (score < 0.35) { reject("below_threshold"); continue }
-                seen.add(key)
+                seen.addAll(keys)
                 if (t.id > 0) ids.add(t.id)
                 if (isFa) faCount++ else otherCount++
                 credits[key] = ArtistNames.credits(t.artist)

@@ -27,6 +27,22 @@ internal object ArtistNames {
         return keys[token] ?: token
     }
     fun credits(raw: String) = split.split(raw).map(::primary).filter { it.isNotBlank() }.toSet()
+    /** Canonical title across sources: feat/parenthetical/version/site
+        suffixes differ between iTunes and Deezer for the same song. */
+    fun canonTitle(raw: String): String {
+        var t = raw.replace(credit, "")
+        t = t.replace(Regex("""\([^)]*\)|\[[^]]*]"""), " ")
+        t = t.replace(Regex("""(?i)\s*[-–—|]\s*(single|ep|explicit|clean|version|official.*|audio|video|lyrics?).*$"""), "")
+        t = t.replace(quality, "")
+        return compact(t)
+    }
+    /** All seen-keys for a track: every credited artist + canonical title,
+        so "A feat. B – X" and "B – X (Single)" collide as the same song. */
+    fun seenKeys(artist: String, title: String): Set<String> {
+        val ct = canonTitle(title); if (ct.isBlank()) return emptySet()
+        val names = credits(artist).ifEmpty { setOf(primary(artist)) }
+        return names.map { "canon:$it|$ct" }.toSet()
+    }
     fun same(a: String,b: String): Boolean {
         val x = primary(a)
         return x.isNotBlank() && x != "نامشخص" && x == primary(b)
