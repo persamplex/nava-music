@@ -44,7 +44,7 @@ class MainActivity : Activity() {
     private lateinit var npArt: ImageView
     private lateinit var npTitle: TextView
     private lateinit var npArtist: TextView
-    private lateinit var npSeek: SeekBar
+    private lateinit var npSeek: WaveformView
     private lateinit var elapsed: TextView
     private lateinit var remaining: TextView
     private lateinit var npPlay: Glyph
@@ -269,11 +269,12 @@ class MainActivity : Activity() {
             if (nowPlaying.visibility == View.VISIBLE && !seeking) {
                 val duration = PlayerService.durationMs().coerceAtLeast(0)
                 val pos = PlayerService.positionMs().coerceAtLeast(0)
-                npSeek.progress = if (duration > 0) (pos * 1000L / duration).toInt() else 0
+                npSeek.setProgress(if (duration > 0) pos.toFloat() / duration else 0f)
+                npSeek.setState(PlayerService.loading || PlayerService.buffering, PlayerService.playing)
                 elapsed.text = clock(pos.toLong())
                 remaining.text = clock(duration.toLong())
             }
-            handler.postDelayed(this,500)
+            handler.postDelayed(this,250)
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1030,29 +1031,29 @@ class MainActivity : Activity() {
             setPadding(dp(14),dp(6),dp(14),dp(8))
             addView(npArt,FrameLayout.LayoutParams(-1,-1,Gravity.CENTER))
         },-1,0,1f)
-        val info = row().apply { setPadding(dp(8),dp(8),dp(12),dp(4)) }
-        npTitle = label("",23,Color.WHITE,true); npArtist = label("",14,muted)
-        info.put(row(true).apply { put(npTitle,-1); space(4); put(npArtist,-1) },0,-2,1f)
+        // RTL row: first child sits rightmost. Like right of the title,
+        // dislike on the left, title/artist centred between them.
+        val info = row().apply { setPadding(dp(8),dp(8),dp(8),dp(4)) }
+        npTitle = label("",23,Color.WHITE,true).apply { gravity = Gravity.CENTER }
+        npArtist = label("",14,muted).apply { gravity = Gravity.CENTER }
         npLike = icon("like","لایک",muted,27)
         npDislike = icon("dislike","دیسلایک",muted,27)
-        info.put(npLike,48,48); info.put(npDislike,48,48); sheet.put(info,-1)
-        npSeek = SeekBar(this).apply {
+        info.put(npLike,48,48)
+        info.put(row(true).apply { put(npTitle,-1); space(4); put(npArtist,-1) },0,-2,1f)
+        info.put(npDislike,48,48); sheet.put(info,-1)
+        npSeek = WaveformView(this).apply {
             layoutDirection = View.LAYOUT_DIRECTION_LTR
-            max = 1000
-            thumbTintList = android.content.res.ColorStateList.valueOf(accent)
-            progressTintList = thumbTintList
-            setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s:SeekBar,p:Int,user:Boolean) {
-                    if (user) elapsed.text = clock(PlayerService.durationMs()*p.toLong()/1000)
-                }
-                override fun onStartTrackingTouch(s:SeekBar) { seeking = true }
-                override fun onStopTrackingTouch(s:SeekBar) {
-                    PlayerService.seekTo((PlayerService.durationMs()*s.progress.toLong()/1000).toInt())
-                    seeking = false
-                }
-            })
+            accent = this@MainActivity.accent
+            muted = this@MainActivity.muted
+            contentDescription = "نوار پخش"
+            onSeek = { fraction, finished ->
+                seeking = !finished
+                elapsed.text = clock((PlayerService.durationMs() * fraction).toLong())
+                if (finished)
+                    PlayerService.seekTo((PlayerService.durationMs() * fraction).toInt())
+            }
         }
-        sheet.put(npSeek,-1,44)
+        sheet.put(npSeek,-1,56)
         elapsed = label("0:00",12,muted); remaining = label("0:00",12,muted)
         sheet.put(row().apply {
             layoutDirection = View.LAYOUT_DIRECTION_LTR; setPadding(dp(16),0,dp(16),0)
@@ -1147,11 +1148,27 @@ class MainActivity : Activity() {
         if (PlayerService.loading) tasteText.text = "در حال بارگذاری پیش‌نمایش…"
         ratingButtons(npLike,npDislike,t)
         enterCover(t)
-        loadArt(t,miniArt,true,dp(144)); loadArt(t,npArt,false,dp(1080))
-        paintNpBackground(t,artCache[t.key + "@" + dp(1080)] ?: artCache[t.key + "@" + dp(168)])
+        npSeek.setTrack(t.key)
+        npSeek.setState(PlayerService.loading || PlayerService.buffering, PlayerService.playing)
+        // hi-res target in raw pixels (screen width), not dp: dp(1080) was
+        // ~3000px and made cover loads average 685ms
+        val hiRes = minOf(resources.displayMetrics.widthPixels, 1080)
+        loadArt(t,miniArt,true,dp(144)); loadArt(t,npArt,false,hiRes)
+        paintNpBackground(t,artCache[t.key + "@" + hiRes] ?: artCache[t.key + "@" + dp(168)])
+        // preload next track's cover once so skipping feels instant
+        val next = PlayerService.queue.getOrNull(PlayerService.index + 1)
+        if (next != null && next.key != preloadedKey) {
+            preloadedKey = next.key
+            if (artCache[next.key + "@" + hiRes] == null)
+                loadArt(next, ImageView(this), false, hiRes)
+        }
         adapter.notifyDataSetChanged()
     }
-    private val artCache = android.util.LruCache<String,Bitmap>(48)
+    private var preloadedKey: String? = null
+    // byte-bounded cache (~32MB) instead of 48 full-size bitmaps
+    private val artCache = object : android.util.LruCache<String,Bitmap>(32 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
+    }
     private val missing = mutableSetOf<String>()
     private fun paintNpBackground(t: Track, bmp: Bitmap?) {
         if (npBgKey == t.key && bmp == null) return
@@ -1201,7 +1218,7 @@ class MainActivity : Activity() {
             var bmp: Bitmap? = null
             try {
                 bmp = when {
-                    !t.isPreview && target > dp(400) -> {
+                    !t.isPreview && target > 400 -> {
                         // local hi-res: embedded picture first, album art fallback
                         val embedded = runCatching {
                             val r = android.media.MediaMetadataRetriever()

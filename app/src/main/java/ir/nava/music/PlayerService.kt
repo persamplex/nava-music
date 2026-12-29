@@ -24,6 +24,7 @@ class PlayerService : Service() {
         var index: Int = -1
         var playing = false
         var loading = false
+        var buffering = false
         var errorMessage: String? = null
         var errorKey: String? = null
         var shuffle = false
@@ -49,7 +50,7 @@ class PlayerService : Service() {
         }
         fun positionMs(): Int = try { if (loading) 0 else instance?.player?.currentPosition ?: 0 } catch (e: Exception) { 0 }
         fun durationMs(): Int = try { if (loading) 0 else (instance?.player?.duration ?: 0).coerceAtLeast(0) } catch (e: Exception) { 0 }
-        fun seekTo(ms: Int) { try { if (!loading && playing) instance?.player?.seekTo(ms) } catch (e: Exception) {} }
+        fun seekTo(ms: Int) { try { if (!loading) instance?.player?.seekTo(ms) } catch (e: Exception) {} }
     }
 
     private var player: MediaPlayer? = null
@@ -121,7 +122,7 @@ class PlayerService : Service() {
     private fun playCurrent() {
         val t = current ?: return
         val gen = ++generation
-        errorMessage = null; errorKey = null; loading = true
+        errorMessage = null; errorKey = null; loading = true; buffering = false
         // validate preview URL before touching MediaPlayer (error -38 loop guard)
         if (t.isPreview && (t.uri.isBlank() || !t.uri.startsWith("http"))) {
             if (failedKeys.add(t.key)) Telemetry.log("preview_result", Telemetry.track(t)
@@ -154,10 +155,19 @@ class PlayerService : Service() {
                 setDataSource(applicationContext, Uri.parse(t.uri))
                 setOnPreparedListener {
                     if (gen != generation) { try { it.release() } catch (e: Exception) {}; return@setOnPreparedListener }
-                    loading = false; consecutiveFailures = 0
+                    loading = false; buffering = false; consecutiveFailures = 0
                     it.start(); playing = true; startedAt = System.currentTimeMillis(); update()
                     Telemetry.log("play_start", Telemetry.track(t))
                     if (t.isPreview) Telemetry.log("preview_result", Telemetry.track(t).put("ok", true))
+                }
+                setOnInfoListener { _, what, _ ->
+                    if (gen == generation) {
+                        when (what) {
+                            MediaPlayer.MEDIA_INFO_BUFFERING_START -> { buffering = true; update() }
+                            MediaPlayer.MEDIA_INFO_BUFFERING_END -> { buffering = false; update() }
+                        }
+                    }
+                    true
                 }
                 setOnCompletionListener {
                     if (gen != generation) return@setOnCompletionListener
@@ -181,7 +191,7 @@ class PlayerService : Service() {
                     if (player === mp) player = null
                     // NEVER auto-advance on preview error: stay on this track,
                     // show error, wait for user. (was: skip chain + lag)
-                    playing = false; loading = false
+                    playing = false; loading = false; buffering = false
                     errorKey = t.key
                     errorMessage = if (t.isPreview) "پیش‌نمایش این آهنگ پخش نشد؛ بعدی را خودت بزن" else "این آهنگ پخش نشد"
                     update()
@@ -216,7 +226,7 @@ class PlayerService : Service() {
 
     private fun pause() {
         try { player?.pause() } catch (e: Exception) {}
-        playing = false; loading = false; lastEndAt = System.currentTimeMillis()
+        playing = false; loading = false; buffering = false; lastEndAt = System.currentTimeMillis()
         getSystemService(NotificationManager::class.java).notify(1, buildNotification())
         update()
     }
