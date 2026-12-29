@@ -33,6 +33,11 @@ class MainActivity : Activity() {
     private var filter = ""
     private lateinit var list: ListView
     private lateinit var tasteText: TextView
+    private lateinit var classificationBox: LinearLayout
+    private lateinit var classificationBar: ProgressBar
+    private lateinit var classificationText: TextView
+    private lateinit var classificationRetry: TextView
+    private var retryingLookup = false
     private lateinit var heading: TextView
     private lateinit var filters: LinearLayout
     private lateinit var filtersBar: HorizontalScrollView
@@ -50,11 +55,16 @@ class MainActivity : Activity() {
     private lateinit var profileAvatar: ImageView
     private lateinit var profileName: TextView
     private lateinit var profileTaste: TextView
+    private lateinit var profilePage: FrameLayout
+    private lateinit var profilePhotoPreview: ImageView
+    private lateinit var profileNameInput: EditText
+    private var profilePhotoDraft = ""
     private lateinit var settingsPage: FrameLayout
     private var settingsRefresh: (() -> Unit)? = null
     private lateinit var logoWave: Glyph
     private var logoLoading = false
     private lateinit var pointsBadge: TextView
+    private lateinit var pointsBadgeTouch: FrameLayout
     private lateinit var wheelPage: FrameLayout
     private lateinit var wheelView: WheelView
     private lateinit var wheelBalance: TextView
@@ -73,6 +83,14 @@ class MainActivity : Activity() {
     private lateinit var skeletonText: TextView
     private val skeletonRows = mutableListOf<View>()
     private lateinit var playlistRow: LinearLayout
+    private lateinit var artistShelf: LinearLayout
+    private lateinit var artistRow: LinearLayout
+    private var artistShelfSignature = ""
+    private var artistDialog: Dialog? = null
+    private var npArtistSignature = ""
+    private val portraitCache = object : android.util.LruCache<String, Bitmap>(4 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = maxOf(1, value.byteCount / 1024)
+    }
     private lateinit var searchOverlay: LinearLayout
     private lateinit var overlayInput: EditText
     private lateinit var overlayStatus: TextView
@@ -135,8 +153,12 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("وضعیت دریافت اطلاعات")
             .setSingleChoiceItems(choices.toTypedArray(),categories.indexOf(lookupFilter)+1) { dialog,index ->
                 lookupFilter = categories.getOrNull(index-1)
+                filter = ""; likedOnly = false; tab = 0
                 dialog.dismiss()
+                refreshSettings()
+                closeSettings()
                 render(true)
+                lookupFilter?.let { toast("فیلتر وضعیت: " + it.label) }
             }.setNegativeButton("بستن",null).show()
     }
     private fun chooseDuration() {
@@ -147,7 +169,7 @@ class MainActivity : Activity() {
                 catalog.minSeconds = values[index]
                 rebuildBatches()
                 d.dismiss()
-                updateStates(); render(true); searchNext()
+                updateStates(); render(true); searchNext(); refreshSettings()
             }.setNegativeButton("بستن",null).show()
     }
     private fun removeLocal(items: List<Suggestion>): List<Suggestion> {
@@ -156,19 +178,67 @@ class MainActivity : Activity() {
         return items.filterNot { known.contains(it.track) }
     }
     private fun onlineOptions() {
-        fun choose(enabled: Boolean, persian: Boolean) {
-            catalog.usePersian = persian
-            catalog.enabled = enabled
-            updateStates()
-            render()
-            searchNext()
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val body = row(true).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            background = box(panel,24)
+            setPadding(dp(20),dp(20),dp(20),dp(16))
         }
-        AlertDialog.Builder(this).setTitle("منابع تشخیص سبک")
-            .setMessage("نام پاک‌شدهٔ آهنگ و خواننده در iTunes جست‌وجو می‌شود. در حالت ترکیبی، عنوان‌های پیدا نشده در music.saow.dpdns.org هم بررسی می‌شوند. فایل صوتی و مسیر آن ارسال نمی‌شود. «سبک هنرمند» تخمینی است. «فارسی + هنرمند» یعنی نام آهنگ در فهرست فارسی پیدا شده و سبک از هنرمند گرفته شده است.")
-            .setPositiveButton("ترکیبی") { _,_ -> choose(true,true) }
-            .setNeutralButton("فقط اپل") { _,_ -> choose(true,false) }
-            .setNegativeButton("خاموش") { _,_ -> choose(false,false) }
-            .setOnCancelListener { choose(catalog.enabled,false) }.show()
+        body.put(label("منابع تشخیص سبک",19,Color.WHITE,true),-1)
+        body.space(8)
+        body.put(label("برای شناخت سبک، فقط نام پاک‌شدهٔ آهنگ و هنرمند جست‌وجو می‌شود؛ فایل صوتی و مسیر آن ارسال نمی‌شود. سبک هنرمند ممکن است تخمینی باشد.",13,muted).apply {
+            maxLines = 6; ellipsize = null
+        },-1)
+        body.space(12)
+        val choices = listOf(
+            CatalogMode.APPLE to "جست‌وجوی اطلاعات با iTunes؛ حالت خودکار نصب جدید",
+            CatalogMode.COMBINED to "iTunes و بررسی تکمیلی عنوان در فهرست فارسی نوا",
+            CatalogMode.OFF to "فقط اطلاعات ذخیره‌شده و بررسی روی گوشی"
+        )
+        choices.forEach { (mode, details) ->
+            val selected = catalog.mode == mode
+            val item = row(true).apply {
+                background = box(if (selected) Color.argb(50,255,154,117) else bg,15)
+                setPadding(dp(13),dp(11),dp(13),dp(11))
+                setOnClickListener {
+                    catalog.setMode(mode)
+                    handler.removeCallbacks(step)
+                    rebuildBatches()
+                    updateStates()
+                    dialog.dismiss()
+                    searchNext()
+                    render()
+                    refreshSettings()
+                }
+            }
+            item.put(label(mode.title + if (selected) "  ✓" else "",15,if (selected) accent else Color.WHITE,true),-1)
+            item.put(label(details,12,muted).apply { maxLines = 3; ellipsize = null },-1)
+            body.put(item,-1); body.space(8)
+        }
+        body.put(label("بستن",14,accent,true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0,dp(10),0,dp(10)); setOnClickListener { dialog.dismiss() }
+        },-1)
+        dialog.setContentView(body)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels - dp(40)).coerceAtMost(dp(420)),-2)
+    }
+
+    private fun retryClassification() {
+        if (retryingLookup || !catalog.enabled || !hasAudio() || activeKeys.isNotEmpty()) return
+        retryingLookup = true
+        status()
+        val snapshot = originals
+        lookupPool.execute {
+            runCatching { catalog.retryErrors(snapshot) }
+            handler.post {
+                if (isDestroyed) return@post
+                retryingLookup = false
+                updateStates(); rebuildBatches(); searchNext(); render()
+            }
+        }
     }
 
     private val lookupPool = Executors.newFixedThreadPool(3)
@@ -181,7 +251,7 @@ class MainActivity : Activity() {
     }
     private fun searchNext() {
         handler.removeCallbacks(step)
-        if (!visible || !catalog.asked || !catalog.enabled || !hasAudio()) return
+        if (!visible || retryingLookup || !catalog.enabled || !hasAudio()) return
         val current = PlayerService.current?.key
         fun available(t: Track) = t.key !in activeKeys && t.artist !in activeArtists && catalog.pending(t)
         while (activeArtists.size < 3) {
@@ -218,7 +288,6 @@ class MainActivity : Activity() {
                                 suggestions = removeLocal(suggestions)
                                 if (PlayerService.current?.key in changes.keys) refreshPlayerUi()
                             }
-                            searchNext()
                             // only the finished jobs' states changed: no
                             // full 1700-track recompute + render per lookup
                             if (jobs.isNotEmpty()) {
@@ -226,6 +295,7 @@ class MainActivity : Activity() {
                                 jobs.forEach { m[it.key] = catalog.state(it, null) }
                                 states = m
                             }
+                            searchNext()
                             if (changed || lookupFilter != null) queueRender()
                             else { status(); adapter.notifyDataSetChanged() }
                         }
@@ -236,15 +306,25 @@ class MainActivity : Activity() {
         if (activeArtists.isEmpty()) {
             // full round done: no-result/unknown tracks get another try
             // (fresh known metadata may match now), once per scan
-            if (!retriedMissed && catalog.enabled && originals.isNotEmpty()) {
+            if (!retriedMissed && !retryingLookup && catalog.enabled && originals.isNotEmpty() &&
+                states.values.any { it == LookupState.MISS }) {
                 retriedMissed = true
+                retryingLookup = true
                 val snapshot = originals
                 lookupPool.execute {
                     val n = runCatching { catalog.retryMissed(snapshot) }.getOrDefault(0)
                     if (n > 0) {
                         Telemetry.log("unknown_retry", JSONObject().put("count", n))
                         Telemetry.flush()
-                        handler.post { if (!isDestroyed) { rebuildBatches(); searchNext() } }
+                    }
+                    handler.post {
+                        if (!isDestroyed) {
+                            retryingLookup = false
+                            updateStates()
+                            rebuildBatches()
+                            searchNext()
+                            status()
+                        }
                     }
                 }
             }
@@ -261,6 +341,7 @@ class MainActivity : Activity() {
                 if (lookupFilter == null) adapter.notifyDataSetChanged() else render()
             }
         }
+        status()
     }
 
     private val update = Runnable { scan() }
@@ -465,7 +546,10 @@ class MainActivity : Activity() {
         handler.removeCallbacks(watchdog); handler.postDelayed(watchdog, 1000)
         refreshPlayerUi()
         handler.post(tick)
-        if (hasAudio()) watch()
+        if (hasAudio()) {
+            watch()
+            if (originals.isNotEmpty()) searchNext()
+        }
     }
     override fun onPause() {
         handler.removeCallbacks(watchdog)
@@ -475,6 +559,7 @@ class MainActivity : Activity() {
         super.onPause()
     }
     override fun onDestroy() {
+        artistDialog?.dismiss()
         visible = false
         PlayerService.listener = null
         unregisterReceiver(downloads)
@@ -560,10 +645,11 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode,resultCode,data)
         if (requestCode == 401) {
             val uri = data?.data
-            if (resultCode == RESULT_OK && uri != null) {
-                runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                profilePrefs().edit().putString("photo", uri.toString()).apply()
-                refreshProfile(); toast("عکس پروفایل عوض شد")
+            if (resultCode == RESULT_OK && uri != null &&
+                ::profilePage.isInitialized && profilePage.visibility == View.VISIBLE) {
+                // The document picker grants temporary read access. Persist it only on Save.
+                profilePhotoDraft = uri.toString()
+                showProfilePhoto(profilePhotoPreview, profilePhotoDraft)
             }
             return
         }
@@ -687,7 +773,6 @@ class MainActivity : Activity() {
                     originals = enriched
                     tracks = mapped
                     suggestions = removeLocal(suggestions)
-                    if (visible && enriched.isNotEmpty() && !catalog.asked) onlineOptions()
                     searchNext()
                 }.onFailure {
                     Telemetry.log("error", JSONObject().put("where", "library_scan")
@@ -933,8 +1018,7 @@ class MainActivity : Activity() {
         }
     }
     private var phaseLogSig = ""
-    private fun phases(): List<Phase> {
-        val profile = runCatching { recentProfile(tracks, signals) }.getOrNull()
+    private fun phases(profile: Profile?): List<Phase> {
         val known = tracks.count { it.tags.genre != "نامشخص" }
         val played = tracks.count { signals.lastPlayed(it) > 0 }
         val personalized = profile != null && profile.genres.isNotEmpty() &&
@@ -1176,13 +1260,227 @@ class MainActivity : Activity() {
         playlistRow = row().apply { setPadding(dp(16), dp(2), dp(16), dp(10)) }
         exploreBox.put(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(playlistRow)
-        }, -1, 168)
+        }, -1, 92)
+        // The artist shelf is intentionally much shorter than the playlist.
+        artistShelf = row(true).apply { visibility = View.GONE }
+        artistShelf.put(label("هنرمندان نزدیک به سلیقه‌ت", 13, muted, true).apply {
+            setPadding(dp(16), 0, dp(16), 0)
+        }, -1, 21)
+        artistRow = row().apply { setPadding(dp(12), 0, dp(12), 0) }
+        artistShelf.put(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(artistRow)
+        }, -1, 72)
+        exploreBox.put(artistShelf, -1)
+    }
+    private fun refreshArtistShelf(profile: Profile?) {
+        val played = (tracks + suggestions.map { it.track } + listOfNotNull(PlayerService.current))
+            .distinctBy { it.key }.filter { signals.lastPlayed(it) > 0 }
+            .sortedByDescending { signals.lastPlayed(it) }.take(30).map { it.artist }
+        val artists = ArtistShelf.recommend(played,
+            profile?.artists?.map { it.first }.orEmpty(), suggestions.map { it.track.artist })
+        artistShelf.visibility = if (artists.isEmpty()) View.GONE else View.VISIBLE
+        val sig = artists.joinToString("|") { name -> name + ":" + ArtistPortraits.picture(name).orEmpty() }
+        if (sig == artistShelfSignature) return
+        artistShelfSignature = sig
+        artistRow.removeAllViews()
+        for (name in artists) {
+            val card = row(true).apply {
+                gravity = Gravity.CENTER
+                isClickable = true; isFocusable = true
+                contentDescription = "هنرمند $name؛ نمایش آثار"
+                setOnClickListener { showArtistPage(name) }
+            }
+            card.put(artistAvatar(name, 48), 48, 48)
+            card.space(2)
+            card.put(label(name, 10, Color.WHITE, true).apply {
+                gravity = Gravity.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, -1, 18)
+            artistRow.put(card, 68, 72)
+            artistRow.space(6)
+        }
+    }
+    private fun artistAvatar(name: String, diameter: Int): FrameLayout {
+        val palette = intArrayOf(Color.rgb(108,62,79), Color.rgb(54,76,106),
+            Color.rgb(81,65,112), Color.rgb(64,91,81), Color.rgb(116,78,54))
+        val color = palette[Math.floorMod(ArtistNames.primary(name).hashCode(), palette.size)]
+        val view = FrameLayout(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(color, panel)).apply {
+                cornerRadius = dp(diameter).toFloat()
+                setStroke(dp(1), Color.argb(55, 255, 255, 255))
+            }
+            clipToOutline = true
+        }
+        val initials = label(ArtistShelf.initials(name), if (diameter > 50) 22 else 15, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        view.addView(initials, FrameLayout.LayoutParams(-1, -1))
+        val picture = ArtistPortraits.picture(name) ?: return view
+        val image = art(diameter).apply {
+            visibility = View.GONE
+            contentDescription = "تصویر هنرمند $name"
+        }
+        view.addView(image, FrameLayout.LayoutParams(-1, -1))
+        fun display(bmp: Bitmap) {
+            if (isDestroyed) return
+            image.setImageBitmap(bmp); image.visibility = View.VISIBLE
+            initials.visibility = View.GONE
+        }
+        val key = "$picture@${dp(diameter)}"
+        portraitCache[key]?.let { display(it); return view }
+        io.execute {
+            // Only an explicit portrait URL in existing provider metadata.
+            // No redirects, audio content, extra catalog queries, or unbounded responses.
+            val bmp = runCatching {
+                if (!ArtistPortraits.validImageUrl(picture)) return@runCatching null
+                val conn = URL(picture).openConnection() as java.net.HttpURLConnection
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 4000; conn.readTimeout = 5000
+                try {
+                    if (conn.responseCode != 200 || conn.contentType?.startsWith("image/") != true ||
+                        conn.contentLength > 1_048_576) return@runCatching null
+                    val bytes = conn.inputStream.use { input ->
+                        val buf = ByteArray(8192); val out = java.io.ByteArrayOutputStream()
+                        while (true) {
+                            val n = input.read(buf); if (n < 0) break
+                            if (out.size() + n > 1_048_576) return@runCatching null
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    }
+                    decodeSized(bytes, dp(diameter))
+                } finally { conn.disconnect() }
+            }.getOrNull()
+            if (bmp != null) {
+                portraitCache.put(key, bmp)
+                handler.post { display(bmp) }
+            }
+        }
+        return view
+    }
+    private fun showArtistPage(name: String) {
+        artistDialog?.dismiss()
+        val dialog = Dialog(this, android.R.style.Theme_Material_NoActionBar)
+        artistDialog = dialog
+        val column = row(true).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(bg)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+        }
+        val head = row().apply { setPadding(0, 0, 0, dp(5)) }
+        head.put(label("هنرمند", 20, Color.WHITE, true), 0, 48, 1f)
+        head.put(label("بازگشت  ›", 15, accent, true).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { dialog.dismiss() }; isFocusable = true
+        }, 88, 48)
+        column.put(head, -1)
+        val hero = row().apply {
+            background = box(panel, 18)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+        }
+        hero.put(artistAvatar(name, 64), 64, 64); hero.space(14)
+        hero.put(row(true).apply {
+            put(label(name, 20, Color.WHITE, true).apply { maxLines = 2 }, -1)
+            space(5)
+            put(label("آثار موجود و اطلاعات کاتالوگ", 12, muted), -1)
+        }, 0, -2, 1f)
+        column.put(hero, -1); column.space(10)
+
+        data class ArtistSong(val track: Track, val local: Boolean, val source: String)
+        val local = tracks.filter { !it.isPreview && ArtistShelf.matches(it.artist, name) }
+            .distinctBy { it.key }
+        val cached = suggestions.map { it.track }.filter { ArtistShelf.matches(it.artist, name) }
+        var remote = emptyList<Track>()
+        var songs = emptyList<ArtistSong>()
+        val description = label("", 12, muted).apply { maxLines = 3 }
+        column.put(description, -1); column.space(5)
+        val catalogButton = label("مشاهده اطلاعات بیشتر از کاتالوگ اپل", 13, accent, true).apply {
+            gravity = Gravity.CENTER; background = box(panel, 16)
+            isFocusable = true
+        }
+        column.put(catalogButton, -1, 42); column.space(6)
+        val rows = object : BaseAdapter() {
+            override fun getCount() = songs.size
+            override fun getItem(position: Int) = songs[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun isEnabled(position: Int) = songs[position].local
+            override fun getView(position: Int, old: View?, parent: android.view.ViewGroup): View {
+                val item = getItem(position)
+                return row().apply {
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    put(icon(if (item.local) "play" else "wave", "", if (item.local) accent else muted, 20), 38, 42)
+                    space(8)
+                    put(row(true).apply {
+                        put(label(item.track.title, 15, Color.WHITE, true), -1)
+                        put(label(item.source, 11, muted), -1)
+                    }, 0, -2, 1f)
+                }
+            }
+        }
+        val artistList = ListView(this).apply {
+            divider = null; isVerticalScrollBarEnabled = false; adapter = rows
+            setOnItemClickListener { _, _, index, _ ->
+                val item = songs.getOrNull(index) ?: return@setOnItemClickListener
+                if (!item.local) return@setOnItemClickListener
+                val selected = local.indexOfFirst { it.key == item.track.key }
+                if (selected < 0) return@setOnItemClickListener
+                exploreQueueActive = false; PlayerService.queue = local
+                startService(Intent(context, PlayerService::class.java).setAction("play_at").putExtra("i", selected))
+                dialog.dismiss()
+                if (nowPlaying.visibility != View.VISIBLE) open(true)
+            }
+        }
+        column.put(artistList, -1, 0, 1f)
+        fun refreshRows() {
+            fun titleKey(t: Track) = ArtistNames.canonTitle(t.title)
+            val seen = local.map(::titleKey).toMutableSet()
+            // Keep every local recording; only dedupe metadata from catalogs.
+            songs = local.map { ArtistSong(it, true, "در کتابخانهٔ گوشی") } +
+                (cached.map { ArtistSong(it, false, "پیشنهاد اکسپلور · اطلاعات") } +
+                    remote.map { ArtistSong(it, false, "کاتالوگ اپل · اطلاعات") })
+                    .filter { titleKey(it.track).isNotBlank() && seen.add(titleKey(it.track)) }
+            rows.notifyDataSetChanged()
+            description.text = if (songs.isEmpty()) "هنوز اثری در کتابخانه یا پیشنهادهای فعلی نیست."
+                else "${faNum(songs.count { it.local })} آهنگ روی گوشی · ${faNum(songs.count { !it.local })} عنوان کاتالوگ"
+        }
+        // Catalog search only upon a separate explicit tap. Metadata only:
+        // the result's preview URL is never opened, and these rows are disabled.
+        catalogButton.setOnClickListener {
+            catalogButton.isEnabled = false
+            catalogButton.text = "در حال بررسی اطلاعات کاتالوگ…"
+            io.execute {
+                val found = runCatching { Explore.search(name, 50, metadataOnly = true) }
+                handler.post {
+                    if (!dialog.isShowing || isDestroyed) return@post
+                    remote = found.getOrDefault(emptyList()).filter { ArtistShelf.matches(it.artist, name) }
+                    refreshRows()
+                    catalogButton.text = if (found.isFailure) "ارتباط برقرار نشد؛ تلاش دوباره"
+                        else if (remote.isEmpty()) "عنوان دیگری پیدا نشد؛ تلاش دوباره" else "اطلاعات کاتالوگ به‌روز شد"
+                    catalogButton.isEnabled = true
+                }
+            }
+        }
+        refreshRows()
+        dialog.setContentView(column)
+        dialog.setOnDismissListener { if (artistDialog === dialog) artistDialog = null }
+        dialog.show()
+        dialog.window?.apply {
+            setLayout(-1, -1)
+            setBackgroundDrawable(ColorDrawable(bg))
+            statusBarColor = bg; navigationBarColor = bg
+            decorView.systemUiVisibility = 0
+        }
     }
     private fun refreshExploreBox() {
         if (!::exploreBox.isInitialized) return
         exploreBox.visibility = if (tab == 1) View.VISIBLE else View.GONE
         if (tab != 1) return
-        val currentPhases = phases()
+        val profile = runCatching { recentProfile(tracks, signals) }.getOrNull()
+        refreshArtistShelf(profile)
+        val currentPhases = phases(profile)
         val sig = activePhase + "|" + currentPhases.joinToString("|") {
             it.name + ":" + it.desc + ":" + it.seeds.take(3).joinToString(",") }
         if (sig == playlistSignature) return
@@ -1196,7 +1494,7 @@ class MainActivity : Activity() {
             val card = FrameLayout(this).apply {
                 background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
                     intArrayOf(light, phase.color, Color.rgb(12,12,18))).apply {
-                    cornerRadius = dp(26).toFloat()
+                    cornerRadius = dp(18).toFloat()
                     setStroke(dp(if (phase.name == activePhase) 2 else 1),
                         if (phase.name == activePhase) accent else Color.argb(70,255,255,255))
                 }
@@ -1206,32 +1504,27 @@ class MainActivity : Activity() {
                         .withEndAction { scaleX = 1f; scaleY = 1f; openPhase(phase) }.start()
                 }
             }
-            // big translucent wave watermark
-            card.addView(icon("wave","",Color.argb(90,255,255,255),86).apply {
-                translationX = -dp(18).toFloat(); translationY = dp(52).toFloat()
-            }, FrameLayout.LayoutParams(dp(110), dp(110), Gravity.BOTTOM or Gravity.START))
-            val body = row(true).apply { setPadding(dp(18), dp(16), dp(18), dp(14)) }
-            val top = row()
-            top.put(label("∞ بی‌نهایت", 11, Color.WHITE, true).apply {
-                setPadding(dp(10), dp(3), dp(10), dp(3))
-                background = box(Color.argb(70,0,0,0), 14)
-            }, -2, 24)
-            top.put(View(this), 0, 1, 1f)
-            top.put(icon("play","پخش",Color.WHITE,18), 34, 34)
-            body.put(top, -1)
-            body.put(View(this), -1, 0, 1f)
-            body.put(label(phase.name, 21, Color.WHITE, true), -1)
-            body.put(label(phase.desc, 12, Color.argb(220,255,255,255)).apply {
-                maxLines = 2
-            }, -1)
-            body.space(6)
-            body.put(label(phase.seeds.take(3).joinToString(" · "), 11,
-                Color.argb(190,255,255,255)), -1)
+            // Compact mini-card: meaningful color and play affordance remain,
+            // but keep most of Explore's vertical space available for songs.
+            card.contentDescription = phase.name + "، " + phase.desc + "، پخش بی‌نهایت"
+            card.addView(icon("wave","",Color.argb(55,255,255,255),58).apply {
+                translationX = -dp(8).toFloat(); translationY = dp(29).toFloat()
+            }, FrameLayout.LayoutParams(dp(70), dp(70), Gravity.BOTTOM or Gravity.START))
+            val body = row().apply { setPadding(dp(12), dp(8), dp(12), dp(8)) }
+            val copy = row(true)
+            copy.put(label(phase.name, 15, Color.WHITE, true).apply { maxLines = 2 }, -1)
+            copy.space(3)
+            copy.put(label("∞ بی‌نهایت · " + phase.desc, 10, Color.argb(225,255,255,255)), -1)
+            body.put(copy, 0, -2, 1f)
+            body.space(5)
+            body.put(icon("play","",Color.WHITE,18).apply {
+                background = box(Color.argb(55,0,0,0), 14)
+            }, 30, 30)
             card.addView(body, FrameLayout.LayoutParams(-1, -1))
             card.alpha = 0f; card.translationY = dp(18).toFloat()
             card.animate().alpha(1f).translationY(0f).setStartDelay(index * 70L)
                 .setDuration(320).start()
-            playlistRow.put(card, 212, 152); playlistRow.space(12)
+            playlistRow.put(card, 184, 78); playlistRow.space(8)
         }
     }
     private fun scheduleMore() {
@@ -1299,22 +1592,24 @@ class MainActivity : Activity() {
             isClickable = true
         }
         val headRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        profileAvatar = art(30).apply { setOnClickListener { pickProfilePhoto() } }
+        profileAvatar = art(32).apply {
+            contentDescription = "پروفایل نوا"
+            setOnClickListener { openProfile() }
+        }
         headRow.put(profileAvatar,64,64); headRow.space(12)
         val names = row(true)
         profileName = label("",18,Color.WHITE,true)
         profileTaste = label("",13,muted)
         names.put(profileName,-1); names.put(profileTaste,-1)
         headRow.put(names,0,-2,1f)
-        drawerPanel.put(headRow,-1); drawerPanel.space(8)
-        drawerPanel.put(label("ویرایش اسم و عکس",13,accent,true).apply {
-            setOnClickListener { editProfile() } })
-        drawerPanel.space(18)
+        drawerPanel.put(headRow,-1); drawerPanel.space(18)
+        drawerPanel.put(actionRow("پروفایل  ‹","نام و عکس پروفایل") { openProfile() },-1)
+        drawerPanel.space(10)
         drawerPanel.put(label("تنظیمات  ‹",16,Color.WHITE,true).apply {
             background = box(panel,14); setPadding(dp(14),dp(15),dp(14),dp(15))
             setOnClickListener { closeDrawer(); openSettings() } },-1)
         drawerPanel.space(10)
-        drawerPanel.put(label("پروفایل، ارسال لاگ، مکث هدفون و پخش‌کننده پیش‌فرض",12,muted),-1)
+        drawerPanel.put(label("ارسال لاگ، مکث هدفون و پخش‌کننده پیش‌فرض",12,muted),-1)
         drawerPanel.put(View(this),-1,0,1f)
         val ver = runCatching { packageManager.getPackageInfo(packageName,0).versionName }.getOrDefault("")
         drawerPanel.put(label("نوا نسخه $ver",13,muted))
@@ -1363,7 +1658,7 @@ class MainActivity : Activity() {
         head.put(label("بستن ✕",14,accent,true).apply {
             setPadding(dp(10),dp(8),dp(10),dp(8)); setOnClickListener { closeSettings() } })
         col.put(head,-1); col.space(18)
-        val logRow = toggleRow("ارسال لاگ","روشن باشد لاگ رفتار اپ برای بهتر شدن آپدیت‌ها فرستاده می‌شود",
+        val logRow = toggleRow("ارسال لاگ","فقط رفتار اکسپلور، سلیقه و خطاها برای بهتر شدن آپدیت‌ها فرستاده می‌شود؛ فایل صوتی یا مسیر آن ارسال نمی‌شود.",
             { Telemetry.enabled() }) { on -> Telemetry.setEnabled(on); render() }
         col.put(logRow,-1); col.space(10)
         val hpRow = toggleRow("مکث با قطع هدفون","هدفون سیمی یا بلوتوثی جدا شود آهنگ فوری مکث می‌کند",
@@ -1381,7 +1676,19 @@ class MainActivity : Activity() {
             val q = (profilePrefs().getInt("coverQuality",1) + 1) % 3
             profilePrefs().edit().putInt("coverQuality",q).apply()
             (coverRow.getChildAt(0) as TextView).text = coverText(); toast("کیفیت کاور عوض شد") }
-        col.put(coverRow,-1); col.space(10)
+        col.put(coverRow,-1); col.space(18)
+        col.put(label("بررسی کتابخانه",16,Color.WHITE,true),-1); col.space(8)
+        fun statusText() = "فیلتر وضعیت: " + (lookupFilter?.label ?: "همه")
+        fun durationText() = "مدت آهنگ: " + if (catalog.minSeconds == 0) "بدون محدودیت"
+            else "بیش از " + faNum(catalog.minSeconds) + " ثانیه"
+        fun sourceText() = "منبع تشخیص سبک: " + if (!catalog.enabled) "خاموش"
+            else if (catalog.usePersian) "ترکیبی" else "فقط اپل"
+        val lookupRow = actionRow(statusText(),"نمایش وضعیت دریافت اطلاعات در کتابخانه") { chooseStatus() }
+        col.put(lookupRow,-1); col.space(10)
+        val durationRow = actionRow(durationText(),"حداقل مدت برای بررسی آنلاین آهنگ") { chooseDuration() }
+        col.put(durationRow,-1); col.space(10)
+        val sourceRow = actionRow(sourceText(),"فقط عنوان و نام هنرمند؛ انتخاب منابع آنلاین یا خاموش") { onlineOptions() }
+        col.put(sourceRow,-1); col.space(18)
         col.put(actionRow("پخش‌کننده پیش‌فرض آهنگ",
             "اندروید دسته جدا برای موسیقی ندارد؛ یک فایل MP3 را در فایل‌منیجر باز کن و نوا را با «همیشه» انتخاب کن. این دکمه تنظیمات «باز کردن به‌صورت پیش‌فرض» نوا را باز می‌کند.") {
             val opened = runCatching { startActivity(Intent(
@@ -1401,6 +1708,9 @@ class MainActivity : Activity() {
             (hpRow.tag as Switch).isChecked = profilePrefs().getBoolean("headphonePause",true)
             (syncRow.tag as Switch).isChecked = Sync.enabled(this)
             (coverRow.getChildAt(0) as TextView).text = coverText()
+            (lookupRow.getChildAt(0) as TextView).text = statusText()
+            (durationRow.getChildAt(0) as TextView).text = durationText()
+            (sourceRow.getChildAt(0) as TextView).text = sourceText()
         }
         return wrap
     }
@@ -1444,13 +1754,7 @@ class MainActivity : Activity() {
         val prof = runCatching { recentProfile(tracks, signals) }.getOrNull()
         val g = prof?.genres?.firstOrNull()?.first; val m = prof?.moods?.firstOrNull()?.first
         profileTaste.text = listOfNotNull(g,m).joinToString(" · ").ifBlank { "سلیقه‌ت در حال ساخته شدنه" }
-        val photo = profilePrefs().getString("photo","")
-        if (!photo.isNullOrBlank()) io.execute {
-            val bmp = runCatching { contentResolver.openInputStream(Uri.parse(photo))?.use {
-                BitmapFactory.decodeStream(it) } }.getOrNull()
-            if (bmp != null) handler.post { profileAvatar.setImageBitmap(bmp) }
-            else handler.post { profileAvatar.setImageBitmap(Cover.placeholder("نوا","",300)) }
-        } else profileAvatar.setImageBitmap(Cover.placeholder("نوا","",300))
+        showProfilePhoto(profileAvatar, profilePrefs().getString("photo","").orEmpty())
         refreshSettings()
     }
     private fun openDrawer() {
@@ -1473,24 +1777,170 @@ class MainActivity : Activity() {
         }
         runCatching { startActivityForResult(i, 401) }
     }
-    private fun editProfile() {
-        val input = EditText(this).apply {
-            setText(profilePrefs().getString("name","")); hint = "اسمت"
-            setTextColor(Color.WHITE); setHintTextColor(muted)
+    private fun showProfilePhoto(target: ImageView, photo: String) {
+        // Do not allow an older image decode to overwrite a newer selection.
+        if (target.tag == photo && target.drawable != null) return
+        target.tag = photo
+        target.setImageBitmap(Cover.placeholder("نوا","",300))
+        if (photo.isBlank()) return
+        io.execute {
+            val bmp = runCatching {
+                val uri = Uri.parse(photo)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,bounds) }
+                var sample = 1
+                while (maxOf(bounds.outWidth,bounds.outHeight) / sample > 640) sample *= 2
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,options) }
+            }.getOrNull()
+            handler.post {
+                if (!isDestroyed && target.tag == photo && bmp != null) target.setImageBitmap(bmp)
+            }
         }
-        AlertDialog.Builder(this).setTitle("پروفایل نوا").setView(input)
-            .setPositiveButton("ذخیره") { _,_ ->
-                profilePrefs().edit().putString("name", input.text.toString().trim()).apply()
-                refreshProfile() }
-            .setNeutralButton("عکس پروفایل") { _,_ -> pickProfilePhoto() }
-            .setNegativeButton("لغو", null).show()
+    }
+
+    private fun buildProfilePage(): FrameLayout {
+        val wrap = FrameLayout(this).apply {
+            visibility = View.GONE; setBackgroundColor(bg)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            isClickable = true; isFocusableInTouchMode = true
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true; isVerticalScrollBarEnabled = false
+        }
+        val col = row(true).apply { setPadding(dp(20),dp(14),dp(20),dp(28)) }
+        val head = row()
+        head.put(label("پروفایل",24,Color.WHITE,true),0,-2,1f)
+        head.put(label("بازگشت ‹",14,accent,true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(14),0,dp(14),0)
+            background = box(panel,14)
+            contentDescription = "بازگشت از پروفایل"
+            setOnClickListener { closeProfile() }
+        },-2,48)
+        col.put(head,-1); col.space(9)
+        col.put(label("نام و تصویر خودت را شخصی‌سازی کن",13,muted).apply {
+            maxLines = 2
+        },-1)
+        col.space(20)
+        val photoCard = row(true).apply {
+            background = box(panel,24)
+            setPadding(dp(20),dp(24),dp(20),dp(22))
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val portrait = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(40,255,154,117)); cornerRadius = dp(58).toFloat()
+                setStroke(dp(2),accent)
+            }
+            setPadding(dp(4),dp(4),dp(4),dp(4))
+        }
+        profilePhotoPreview = art(52).apply {
+            contentDescription = "عکس پروفایل"
+            setOnClickListener { pickProfilePhoto() }
+        }
+        portrait.addView(profilePhotoPreview,-1,-1)
+        photoCard.put(portrait,112,112); photoCard.space(14)
+        photoCard.put(label("عکس پروفایل",16,Color.WHITE,true).apply {
+            gravity = Gravity.CENTER
+        },-1)
+        photoCard.space(10)
+        photoCard.put(label("انتخاب عکس",14,accent,true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(18),0,dp(18),0)
+            background = box(Color.argb(38,255,154,117),15)
+            setOnClickListener { pickProfilePhoto() }
+        },-2,48)
+        col.put(photoCard,-1); col.space(14)
+        val nameCard = row(true).apply {
+            background = box(panel,20); setPadding(dp(16),dp(16),dp(16),dp(16))
+        }
+        nameCard.put(label("نام نمایشی",15,Color.WHITE,true),-1)
+        nameCard.space(10)
+        profileNameInput = EditText(this).apply {
+            hint = "اسمت"
+            setTextColor(Color.WHITE); setHintTextColor(muted)
+            textSize = 16f; setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            background = GradientDrawable().apply {
+                setColor(bg); cornerRadius = dp(14).toFloat()
+                setStroke(dp(1),Color.rgb(65,66,81))
+            }
+            setPadding(dp(14),0,dp(14),0)
+            contentDescription = "نام نمایشی پروفایل"
+        }
+        nameCard.put(profileNameInput,-1,56)
+        col.put(nameCard,-1); col.space(20)
+        col.put(label("ذخیره تغییرات",16,Color.rgb(31,21,20),true).apply {
+            gravity = Gravity.CENTER; background = box(accent,17)
+            setOnClickListener { saveProfile() }
+        },-1,54)
+        col.space(8)
+        col.put(label("انصراف",14,muted,true).apply {
+            gravity = Gravity.CENTER; setOnClickListener { closeProfile() }
+        },-1,48)
+        scroll.addView(col,-1,-2); wrap.addView(scroll,-1,-1)
+        return wrap
+    }
+
+    private fun openProfile() {
+        if (profilePage.visibility == View.VISIBLE) return
+        closeDrawer()
+        profileNameInput.setText(profilePrefs().getString("name","").orEmpty())
+        profilePhotoDraft = profilePrefs().getString("photo","").orEmpty()
+        showProfilePhoto(profilePhotoPreview,profilePhotoDraft)
+        profilePage.animate().cancel()
+        profilePage.visibility = View.VISIBLE
+        profilePage.requestFocus()
+        profilePage.alpha = 0f; profilePage.translationX = -dp(30).toFloat()
+        profilePage.animate().alpha(1f).translationX(0f).setDuration(220).start()
+    }
+
+    private fun saveProfile() {
+        val prefs = profilePrefs()
+        val oldPhoto = prefs.getString("photo","").orEmpty()
+        if (profilePhotoDraft != oldPhoto && profilePhotoDraft.isNotBlank()) {
+            val kept = runCatching {
+                contentResolver.takePersistableUriPermission(
+                    Uri.parse(profilePhotoDraft), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }.isSuccess
+            if (!kept) {
+                toast("امکان ذخیره این عکس نیست؛ عکس دیگری انتخاب کن")
+                return
+            }
+        }
+        prefs.edit().putString("name",profileNameInput.text.toString().trim())
+            .putString("photo",profilePhotoDraft).apply()
+        refreshProfile()
+        closeProfile()
+        toast("پروفایل ذخیره شد")
+    }
+
+    private fun closeProfile() {
+        if (profilePage.visibility != View.VISIBLE) return
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .hideSoftInputFromWindow(profileNameInput.windowToken,0)
+        profileNameInput.clearFocus()
+        profilePage.animate().cancel()
+        profilePage.animate().alpha(0f).translationX(-dp(24).toFloat()).setDuration(180)
+            .withEndAction {
+                profilePage.visibility = View.GONE; profilePage.alpha = 1f
+                profilePage.translationX = 0f
+            }.start()
     }
 
     private fun faNum(n: Int): String =
         n.toString().map { if (it.isDigit()) "۰۱۲۳۴۵۶۷۸۹"[it - '0'] else it }.joinToString("")
     private fun refreshPoints() {
-        if (::pointsBadge.isInitialized)
-            pointsBadge.text = "● " + faNum(Points.state?.balance ?: Points.cached(this))
+        if (::pointsBadge.isInitialized) {
+            val balance = Points.state?.balance ?: Points.cached(this)
+            pointsBadge.text = if (balance > 999) faNum(999) + "+" else faNum(balance)
+            pointsBadgeTouch.contentDescription = "موجودی " + faNum(balance) + " سکه؛ باز کردن گردونه شانس"
+        }
         if (::wheelBalance.isInitialized)
             wheelBalance.text = "امتیاز تو: " + faNum(Points.state?.balance ?: Points.cached(this))
     }
@@ -1603,11 +2053,13 @@ class MainActivity : Activity() {
         tasteText = label("",13,muted)
         titles.put(heading,-1); titles.put(tasteText,-1)
         head.put(titles,0,-2,1f)
-        val logo = row(true).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
+        // Keep the logo in a single header row; the balance is an attached badge.
+        val logo = FrameLayout(this).apply {
+            clipChildren = false; clipToPadding = false
+            minimumHeight = dp(56)
         }
         val logoTop = row().apply {
-            gravity = Gravity.CENTER_VERTICAL; isClickable = true
+            gravity = Gravity.CENTER_VERTICAL; isClickable = true; isFocusable = true
             contentDescription = "منوی نوا"
             setOnClickListener {
                 animate().cancel()
@@ -1620,19 +2072,57 @@ class MainActivity : Activity() {
         logoTop.put(label("نوا",21,accent,true)); logoTop.space(6)
         logoWave = icon("wave","",accent,28)
         logoTop.put(logoWave,30,44)
-        logo.put(logoTop)
-        // compact coin badge tucked right under the logo icon
-        pointsBadge = label("● " + faNum(Points.cached(this)),10,Color.rgb(255,196,86),true).apply {
-            gravity = Gravity.CENTER; background = box(Color.argb(45,255,196,86),10)
-            setPadding(dp(6),dp(1),dp(6),dp(1)); contentDescription = "امتیاز و گردونه شانس"
+        logo.addView(logoTop,FrameLayout.LayoutParams(-2,dp(56),Gravity.RIGHT or Gravity.CENTER_VERTICAL).apply {
+            leftMargin = dp(24)
+        })
+        // Notification-like badge overlapping the wave's lower corner.
+        // The circular pill is visually compact, but its separate hit target is 48dp.
+        pointsBadge = label("۰",13,bg,true).apply {
+            gravity = Gravity.CENTER
+            minWidth = dp(28); minHeight = dp(24)
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(255,196,86)); cornerRadius = dp(14).toFloat()
+                setStroke(dp(2),bg)
+            }
+            setPadding(dp(7),0,dp(7),0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        pointsBadgeTouch = FrameLayout(this).apply {
+            minimumWidth = dp(48); minimumHeight = dp(48)
+            isFocusable = true
+            addView(pointsBadge,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.LEFT))
             setOnClickListener { openWheel() }
         }
-        val badgeRow = row().apply { gravity = Gravity.CENTER_HORIZONTAL }
-        badgeRow.put(pointsBadge)
-        logo.put(badgeRow)
+        logo.addView(pointsBadgeTouch,FrameLayout.LayoutParams(-2,dp(48),Gravity.BOTTOM or Gravity.LEFT))
+        refreshPoints()
         // logo is static when idle; it animates only while loading / on click
         head.put(logo)
         main.put(head,-1)
+        classificationBox = row(true).apply {
+            visibility = View.GONE
+            setPadding(dp(22),dp(5),dp(22),dp(5))
+        }
+        val classificationHeader = row()
+        classificationText = label("",12,muted)
+        classificationHeader.put(classificationText,0,-2,1f)
+        classificationRetry = label("تلاش دوباره",12,accent,true).apply {
+            visibility = View.GONE
+            setPadding(dp(8),dp(6),dp(8),dp(6))
+            setOnClickListener { retryClassification() }
+        }
+        classificationHeader.put(classificationRetry)
+        classificationBox.put(classificationHeader,-1)
+        classificationBox.space(4)
+        classificationBar = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(panel)
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(accent)
+            contentDescription = "پیشرفت تشخیص سبک آهنگ‌ها"
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        classificationBox.put(classificationBar,-1,5)
+        main.put(classificationBox,-1)
         filters = row().apply { setPadding(dp(16),0,dp(16),0) }
         filtersBar = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(filters)
@@ -1804,6 +2294,8 @@ class MainActivity : Activity() {
         root.addView(main,-1,-1)
         drawer = buildDrawer()
         root.addView(drawer,-1,-1)
+        profilePage = buildProfilePage()
+        root.addView(profilePage,-1,-1)
         settingsPage = buildSettingsPage()
         root.addView(settingsPage,-1,-1)
         wheelPage = buildWheelPage()
@@ -1831,6 +2323,7 @@ class MainActivity : Activity() {
             main.setPadding(0, top, 0, bottom)
             searchOverlay.setPadding(dp(16), top + dp(10), dp(16), bottom)
             drawerPanel.setPadding(dp(20), top + dp(18), dp(20), bottom + dp(18))
+            profilePage.setPadding(0, top, 0, bottom)
             settingsPage.setPadding(0, top, 0, bottom)
             wheelPage.setPadding(0, top, 0, bottom)
             nowPlaying.setPadding(dp(16), top, dp(16), bottom + dp(12))
@@ -1877,9 +2370,37 @@ class MainActivity : Activity() {
         }
         handler.postDelayed({ refreshSkeletonPulse() }, 1150)
     }
+    private fun classificationProgress(): CatalogProgress {
+        if (stateTotalsFor !== states) {
+            stateTotals = states.values.groupingBy { it }.eachCount()
+            stateTotalsFor = states
+        }
+        return CatalogProgress.from(stateTotals)
+    }
+
+    private fun updateClassificationProgress(progress: CatalogProgress) {
+        if (!::classificationBox.isInitialized) return
+        val show = tab == 0 && (scanning || (catalog.enabled && progress.total > 0 && (!progress.complete || retryingLookup)))
+        classificationBox.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        val needsRetry = !scanning && !retryingLookup && progress.needsRetry
+        classificationRetry.visibility = if (needsRetry) View.VISIBLE else View.GONE
+        classificationBar.isIndeterminate = scanning
+        if (!scanning) classificationBar.progress = progress.percent
+        classificationText.text = when {
+            scanning -> "در حال خواندن کتابخانه…"
+            retryingLookup -> "آماده‌سازی دوبارهٔ بررسی…"
+            needsRetry -> "اتصال ناموفق · " + faNum(progress.percent) + "٪ بررسی شد"
+            else -> "تشخیص سبک · " + faNum(progress.percent) + "٪"
+        }
+        classificationBar.contentDescription = classificationText.text
+    }
+
     private fun status() {
         updateLogoAnimation()
         refreshSkeleton()
+        val progress = classificationProgress()
+        updateClassificationProgress(progress)
         tasteText.text = when {
             tab == 1 && Updater.updateRequired -> "برای اکسپلور اول آپدیت کن"
             tab == 1 && fetching && loadingMore -> "در حال گرفتن آهنگ‌های بیشتر…"
@@ -1892,21 +2413,9 @@ class MainActivity : Activity() {
             tab == 1 -> exploreStyle.ifBlank { "بر اساس پخش‌ها و آهنگ‌های اخیر" }
             scanning -> "در حال بررسی آهنگ‌ها…"
             !hasAudio() && tracks.isEmpty() -> "برای دسترسی به آهنگ‌ها پایین بکش"
-            adapter.items.isEmpty() -> "هنوز آهنگی اینجا نیست"
-            else -> {
-                if (stateTotalsFor !== states) {
-                    stateTotals = states.values.groupingBy { it }.eachCount()
-                    stateTotalsFor = states
-                }
-                val totals = stateTotals
-                fun n(s: LookupState) = totals[s] ?: 0
-                val matched = n(LookupState.FOUND)+n(LookupState.BOTH)+n(LookupState.INDEX)
-                val estimates = n(LookupState.ARTIST)
-                val done = matched + estimates + n(LookupState.MISS)
-                val total = done + n(LookupState.WAITING)+n(LookupState.SEARCHING)+n(LookupState.ERROR)
-                if (catalog.enabled && total > 0) "بررسی $done از $total  ·  قطعه $matched  ·  هنرمند $estimates"
-                else "${adapter.items.size} آهنگ  ·  $matched دریافت‌شده"
-            }
+            tracks.isEmpty() -> "هنوز آهنگی اینجا نیست"
+            catalog.enabled && progress.complete && !retryingLookup -> faNum(tracks.size) + " آهنگ · بررسی انجام شد"
+            else -> faNum(tracks.size) + " آهنگ"
         }
     }
     /** Lookup completions arrive in bursts; rebuilding chips/list each
@@ -1928,40 +2437,39 @@ class MainActivity : Activity() {
         }
         val all = if (tab == 0) tracks else if (Updater.updateRequired) emptyList()
             else suggestions.map { it.track }
-        val genres = all.groupingBy { it.tags.genre }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
-        val chosen = if (tab == 0) filter else ""
-        if (tab == 0 && chosen !in genres) filter = ""
+        val facets = if (tab == 0) LibraryFilters.choices(all.map { it.tags }, filter) else emptyList()
+        val chosen = facets.firstOrNull { it.key == filter }
+        if (tab == 0 && chosen == null) filter = ""
         adapter.items = if (tab == 1) all else all.filter {
-            (lookupFilter == null || states[it.key] == lookupFilter) && (!likedOnly || signals.isLiked(it.key)) && (filter.isEmpty() || it.tags.genre == filter)
+            (lookupFilter == null || states[it.key] == lookupFilter) &&
+                (!likedOnly || signals.isLiked(it.key)) && (chosen == null || chosen.matches(it.tags))
         }
-        val chipSig = "$tab|${all.size}|${genres.joinToString(",")}|$filter|$likedOnly|" +
-            "${lookupFilter?.name}|${catalog.minSeconds}|${catalog.enabled}|${catalog.usePersian}|" +
-            "${Telemetry.enabled()}|$feedError"
+        val chipSig = "$tab|${facets.joinToString(",") { it.key }}|$filter|$likedOnly|" +
+            "${lookupFilter?.name}|$feedError"
         val rebuildChips = chipSig != chipSignature
         if (rebuildChips) { chipSignature = chipSig; filters.removeAllViews() }
         fun chip(text: String, active: Boolean, click: () -> Unit) {
             val item = label(text,13,if(active) bg else Color.WHITE,true).apply {
-                setPadding(dp(16),0,dp(16),0); background = box(if(active) accent else panel,20)
+                setPadding(dp(14),0,dp(14),0); background = box(if(active) accent else panel,20)
+                isSelected = active
+                contentDescription = if (active) "$text، انتخاب‌شده" else text
                 setOnClickListener { click() }
             }
             filters.put(item,-2,36); filters.space(8)
         }
         if (rebuildChips && tab == 0) {
-            chip("همه",!likedOnly && filter.isEmpty() && lookupFilter == null) { lookupFilter = null; filter = ""; likedOnly = false; render(true) }
-            chip("محبوب‌ها",likedOnly) { likedOnly = true; filter = ""; render(true) }
-            chip(lookupFilter?.label ?: "وضعیت",lookupFilter != null) { chooseStatus() }
-            chip(if (catalog.minSeconds == 0) "هر مدت" else "بیش از ${catalog.minSeconds} ثانیه",false) { chooseDuration() }
-            chip(if (!catalog.enabled) "آنلاین خاموش" else if (catalog.usePersian) "آنلاین ترکیبی" else "فقط اپل",false) { onlineOptions() }
-            chip(if (Telemetry.enabled()) "لاگ زنده روشن" else "لاگ زنده خاموش", Telemetry.enabled()) {
-                val on = !Telemetry.enabled()
-                AlertDialog.Builder(this).setTitle("لاگ زنده نوا")
-                    .setMessage(if (on) "روشن می‌شود: فقط رفتار اکسپلور و سلیقه و خطاها برای بهتر شدن آپدیت‌ها به سرور خودت فرستاده می‌شود؛ مسیر فایل و محتوای آهنگ ارسال نمی‌شود."
-                        else "خاموش می‌شود و لاگ‌های ارسال‌نشده پاک می‌شوند.")
-                    .setPositiveButton(if (on) "روشن کن" else "خاموش کن") { _,_ -> Telemetry.setEnabled(on); render() }
-                    .setNegativeButton("لغو", null).show()
+            chip("همه",!likedOnly && filter.isEmpty() && lookupFilter == null) {
+                lookupFilter = null; filter = ""; likedOnly = false; render(true)
             }
-            genres.forEach { genre ->
-                chip(genre,genre == filter) { filter = genre; likedOnly = false; render(true) }
+            chip("محبوب‌ها",likedOnly) {
+                lookupFilter = null; filter = ""; likedOnly = !likedOnly; render(true)
+            }
+            facets.forEach { facet ->
+                chip(facet.title,facet.key == filter) {
+                    lookupFilter = null
+                    filter = if (filter == facet.key) "" else facet.key
+                    likedOnly = false; render(true)
+                }
             }
         } else if (rebuildChips && feedError) {
             chip("تلاش دوباره",false) { explore(true) }
@@ -2202,7 +2710,11 @@ class MainActivity : Activity() {
         // dislike on the left, title/artist centred between them.
         val info = row().apply { setPadding(dp(8),dp(8),dp(8),dp(4)) }
         npTitle = label("",23,Color.WHITE,true).apply { gravity = Gravity.CENTER }
-        npArtist = label("",14,muted).apply { gravity = Gravity.CENTER }
+        npArtist = label("",14,muted).apply {
+            gravity = Gravity.CENTER; maxLines = 2
+            movementMethod = android.text.method.LinkMovementMethod.getInstance()
+            highlightColor = Color.TRANSPARENT
+        }
         npLike = icon("like","لایک",muted,27)
         npDislike = icon("dislike","دیسلایک",muted,27)
         info.put(npLike,48,48)
@@ -2298,6 +2810,7 @@ class MainActivity : Activity() {
     }
     override fun onBackPressed() {
         when {
+            ::profilePage.isInitialized && profilePage.visibility == View.VISIBLE -> closeProfile()
             ::settingsPage.isInitialized && settingsPage.visibility == View.VISIBLE -> closeSettings()
             ::drawer.isInitialized && drawer.visibility == View.VISIBLE -> closeDrawer()
             nowPlaying.visibility == View.VISIBLE -> open(false)
@@ -2312,7 +2825,25 @@ class MainActivity : Activity() {
         if (t == null) return
         miniTitle.text = t.title; npTitle.text = t.title
         miniArtist.text = t.artist
-        npArtist.text = listOf(t.artist,t.tags.genre).distinct().filter { it != "نامشخص" }.joinToString("  ·  ").ifBlank { "هنرمند نامشخص" }
+        val artistSignature = t.artist + "|" + t.tags.genre
+        if (artistSignature != npArtistSignature) {
+            npArtistSignature = artistSignature
+            val names = ArtistShelf.names(t.artist)
+            val subtitle = android.text.SpannableStringBuilder()
+            for ((i, name) in names.withIndex()) {
+                if (i > 0) subtitle.append("  ·  ")
+                val start = subtitle.length; subtitle.append(name)
+                subtitle.setSpan(object : android.text.style.ClickableSpan() {
+                    override fun onClick(widget: View) { showArtistPage(name) }
+                    override fun updateDrawState(ds: android.text.TextPaint) {
+                        ds.color = accent; ds.isUnderlineText = false
+                    }
+                }, start, subtitle.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (names.isEmpty()) subtitle.append("هنرمند نامشخص")
+            if (t.tags.genre != "نامشخص") subtitle.append("  ·  " + t.tags.genre)
+            npArtist.text = subtitle
+        }
         npDownload.visibility = if (t.isPreview) View.VISIBLE else View.INVISIBLE
         npShare.visibility = if (t.isPreview) View.INVISIBLE else View.VISIBLE
         npShare.contentDescription = "اشتراک‌گذاری " + t.title

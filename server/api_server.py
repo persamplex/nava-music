@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DB = os.environ.get("NAVA_API_DB", "/data/nava-api.db")
 MAX_BODY = 256 * 1024
+TRANSFER_TTL = 2 * 60 * 60  # abandoned reservations become available again
 SECTIONS = {"profile", "taste", "likes", "settings"}
 lock = threading.Lock()
 hits = {}
@@ -27,6 +28,12 @@ def db():
     c.execute("CREATE TABLE IF NOT EXISTS points(device_hash TEXT PRIMARY KEY, balance INTEGER NOT NULL, updated_at INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS point_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, device_hash TEXT, delta INTEGER, reason TEXT, ref TEXT, created_at INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS wheel_spins(device_hash TEXT, spin_date TEXT, reward INTEGER, segment INTEGER, claim_id TEXT, created_at INTEGER, PRIMARY KEY(device_hash, spin_date), UNIQUE(device_hash, claim_id))")
+    c.execute("""CREATE TABLE IF NOT EXISTS transfer_reservations(
+        device_hash TEXT NOT NULL, transfer_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('reserved','committed','released','expired')),
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        PRIMARY KEY(device_hash, transfer_id))""")
+    c.execute("CREATE INDEX IF NOT EXISTS transfer_reservations_active ON transfer_reservations(device_hash,status,expires_at)")
     return c
 
 WHEEL_REWARDS = [1, 2, 3, 5, 2, 10, 3, 20]
@@ -57,13 +64,84 @@ def wheel_state(c, device):
                       (device, -reversal, "welcome_reversal", today, int(time.time())))
     spin = c.execute("SELECT reward,segment,claim_id,created_at FROM wheel_spins WHERE device_hash=? AND spin_date=?",
                      (device, today)).fetchone()
+    # Reservations affect spendable balance, not the durable point ledger.
+    reserved = c.execute("SELECT COUNT(*) FROM transfer_reservations WHERE device_hash=? AND status='reserved' AND expires_at>?",
+                         (device, int(time.time()))).fetchone()[0]
     return {
-        "balance": balance, "canSpin": spin is None, "spinDate": today,
+        "balance": max(0, balance - reserved), "totalBalance": balance, "reservedBalance": reserved,
+        "canSpin": spin is None, "spinDate": today,
         "nextSpinAt": int(nxt.timestamp() * 1000), "serverTime": int(time.time() * 1000),
         "timezone": "Asia/Tehran", "rewards": WHEEL_REWARDS,
         "lastReward": int(spin[0]) if spin else None,
         "lastSegment": int(spin[1]) if spin else None,
     }
+
+def transfer_action(c, device, transfer_id, action):
+    """An idempotent accounting operation for a verified, authorized transfer.
+    Caller must run this inside a committed BEGIN IMMEDIATE transaction.
+    No audio, metadata, URLs or file paths enter this ledger. The authorized
+    transfer component, not this ledger, is responsible for verifying success.
+    """
+    now = int(time.time())
+    c.execute("UPDATE transfer_reservations SET status='expired',updated_at=? WHERE device_hash=? AND status='reserved' AND expires_at<=?",
+              (now, device, now))
+    before = wheel_state(c, device)
+    row = c.execute("SELECT status,expires_at FROM transfer_reservations WHERE device_hash=? AND transfer_id=?",
+                    (device, transfer_id)).fetchone()
+    status, expires = row if row else (None, 0)
+    code, error, duplicate = 200, None, False
+    if action == "reserve":
+        if status == "reserved":
+            duplicate = True
+        elif status is not None:
+            code, error = 409, "transfer_" + status
+        elif before["balance"] < 1:
+            code, error = 409, "insufficient_points"
+        else:
+            status, expires = "reserved", now + TRANSFER_TTL
+            c.execute("INSERT INTO transfer_reservations VALUES(?,?,?,?,?,?)",
+                      (device, transfer_id, status, now, expires, now))
+    elif action == "commit":
+        if status == "committed":
+            duplicate = True
+        elif status != "reserved":
+            code, error = 409, "transfer_" + (status or "not_reserved")
+        else:
+            # Only a live reservation can be consumed, exactly once.
+            changed = c.execute("UPDATE points SET balance=balance-1,updated_at=? WHERE device_hash=? AND balance>=1",
+                                (now, device)).rowcount
+            if changed != 1:
+                code, error = 409, "insufficient_points"
+            else:
+                status = "committed"
+                c.execute("UPDATE transfer_reservations SET status=?,updated_at=? WHERE device_hash=? AND transfer_id=?",
+                          (status, now, device, transfer_id))
+                c.execute("INSERT INTO point_ledger(device_hash,delta,reason,ref,created_at) VALUES(?,?,?,?,?)",
+                          (device, -1, "authorized_transfer", transfer_id, now))
+    elif action == "release":
+        if status is None:
+            # A release may race an earlier request whose response timed out.
+            # Record a tombstone so a delayed reservation cannot strand a coin.
+            status, expires = "released", 0
+            c.execute("INSERT INTO transfer_reservations VALUES(?,?,?,?,?,?)",
+                      (device, transfer_id, status, now, expires, now))
+        elif status == "reserved":
+            status = "released"
+            c.execute("UPDATE transfer_reservations SET status=?,updated_at=? WHERE device_hash=? AND transfer_id=?",
+                      (status, now, device, transfer_id))
+        elif status in ("released", "expired"):
+            duplicate = True
+        else:
+            code, error = 409, "transfer_committed"
+    else:
+        raise ValueError("unknown transfer action")
+    result = wheel_state(c, device)
+    result.update({"ok": code == 200, "transferId": transfer_id,
+                   "transferState": status or "not_reserved", "idempotent": duplicate,
+                   "reservationExpiresAt": expires * 1000})
+    if error:
+        result["error"] = error
+    return code, result
 
 def clean(v):
     if isinstance(v, dict):
@@ -133,6 +211,22 @@ class H(BaseHTTPRequestHandler):
             return self.send_json(200, {"data": json.loads(row[0]) if row else {}, "updatedAt": row[1] if row else 0})
     def do_PUT(self): self.write()
     def do_POST(self):
+        transfer = re.fullmatch(r"/v1/points/transfer/(reserve|commit|release)", self.path.rstrip("/"))
+        if transfer:
+            if not self.rate_ok(): return self.send_json(429, {"error": "rate_limited"})
+            payload = self.body()
+            if not isinstance(payload, dict):
+                return self.send_json(400, {"error": "bad_json"})
+            transfer_id = str(payload.get("transferId") or "")
+            if not re.fullmatch(r"[A-Za-z0-9._-]{8,80}", transfer_id):
+                return self.send_json(400, {"error": "bad_transfer_id"})
+            device = self.auth()
+            if not device: return self.send_json(401, {"error": "unauthorized"})
+            with lock, db() as c:
+                c.execute("BEGIN IMMEDIATE")
+                code, result = transfer_action(c, device, transfer_id, transfer.group(1))
+            # Commit the transaction before returning success to the client.
+            return self.send_json(code, result)
         if self.path.rstrip("/") == "/v1/register":
             payload = self.body()
             if payload is None: return self.send_json(400, {"error": "bad_json"})

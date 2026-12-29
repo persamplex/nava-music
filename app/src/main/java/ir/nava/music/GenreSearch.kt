@@ -3,20 +3,18 @@ package ir.nava.music
 import android.content.Context
 import org.json.JSONObject
 
-enum class LookupState(val label: String) {
-    FOUND("دریافت شد"), INDEX("فهرست فارسی"), ARTIST("سبک هنرمند"), BOTH("فارسی + هنرمند"), SEARCHING("در جست‌وجو"), WAITING("در صف"), MISS("بی‌نتیجه"),
-    SHORT("خارج از بازه"), ERROR("خطای اتصال"), OFF("متوقف"), INVALID("بدون نام")
-}
-
 internal class GenreSearch(context: Context) {
     private val cache = context.getSharedPreferences("catalog_v2",Context.MODE_PRIVATE)
-    var enabled: Boolean
-        get() = cache.getBoolean("enabled",false)
-        set(value) { cache.edit().putBoolean("enabled",value).apply() }
-    val asked get() = cache.contains("enabled") && (!enabled || cache.contains("persian"))
-    var usePersian: Boolean
-        get() = cache.getBoolean("persian",false)
-        set(value) { cache.edit().putBoolean("persian",value).apply() }
+    val mode: CatalogMode
+        get() = CatalogMode.saved(
+            if (cache.contains("enabled")) cache.getBoolean("enabled", false) else null,
+            cache.getBoolean("persian", false))
+    val enabled get() = mode != CatalogMode.OFF
+    val usePersian get() = mode == CatalogMode.COMBINED
+    fun setMode(mode: CatalogMode) {
+        cache.edit().putBoolean("enabled", mode != CatalogMode.OFF)
+            .putBoolean("persian", mode == CatalogMode.COMBINED).apply()
+    }
 
     var minSeconds: Int
         get() = cache.getInt("minimum",20)
@@ -116,14 +114,17 @@ internal class GenreSearch(context: Context) {
     /** After a full search round drains, no-result tracks get one more
         chance instead of sitting out their 3-day miss window (new known
         metadata / a fixed name may now match, e.g. Big Shaggy). */
-    fun retryMissed(tracks: List<Track>): Int {
+    fun retryMissed(tracks: List<Track>): Int = resetBackoff(tracks, failures = false)
+    fun retryErrors(tracks: List<Track>): Int = resetBackoff(tracks, failures = true)
+
+    private fun resetBackoff(tracks: List<Track>, failures: Boolean): Int {
         val now = System.currentTimeMillis(); var n = 0
         val editor = cache.edit()
         for (t in tracks) {
             if (t.title == "نامشخص" || !t.title.any(Char::isLetterOrDigit)) continue
             if (minSeconds > 0 && t.durationMs <= minSeconds*1000L) continue
             val data = record(t)
-            if (!data.has("genre") && data.optLong("until") > now) {
+            if (!data.has("genre") && data.optLong("until") > now && data.optBoolean("failed") == failures) {
                 val fresh = JSONObject(data.toString()).put("until", 0L).put("failed", false)
                 records[key(t)] = fresh; editor.putString(key(t), fresh.toString()); n++
             }

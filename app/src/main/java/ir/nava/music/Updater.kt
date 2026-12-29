@@ -1,7 +1,6 @@
 package ir.nava.music
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Intent
@@ -10,8 +9,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.Settings
-import android.widget.ProgressBar
-import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
@@ -79,13 +76,11 @@ object Updater {
                 if (apkUrl.isBlank()) { updateRequired = false; act.runOnUiThread { onDone?.invoke(false) }; return@execute }
                 act.runOnUiThread { onDone?.invoke(true) }
                 act.runOnUiThread {
-                    if (act.isFinishing) return@runOnUiThread
-                    AlertDialog.Builder(act)
-                        .setTitle("نسخه جدید نوا آماده‌ست 🎵")
-                        .setMessage("نسخه $name\n$notes\n\nدانلود خودکار انجام می‌شه؛ فقط آخرش یک بار تأیید نصب می‌زنی.")
-                        .setPositiveButton("دانلود و نصب") { _, _ -> download(act, apkUrl, apkSha) }
-                        .setNegativeButton("بعداً", null)
-                        .show()
+                    if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                    NavaDialog(act,"به‌روزرسانی نوا","نسخه $name آماده‌ست!",
+                        "$notes\n\nدانلود خودکار انجام می‌شه؛ فقط آخرش یک بار تأیید نصب می‌زنی.",
+                        positive = "دانلود و نصب",negative = "بعداً",
+                        onPositive = { download(act, apkUrl, apkSha) }).show()
                 }
             } catch (_: Exception) {
                 // offline: never block explore on a failed check
@@ -96,14 +91,9 @@ object Updater {
     }
 
     private fun download(act: Activity, apkUrl: String, sha: String) {
-        val bar = ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
-        val label = TextView(act).apply { text = "در حال دانلود آپدیت…" }
-        val box = android.widget.LinearLayout(act).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            setPadding(60, 40, 60, 20); addView(label); addView(bar)
-        }
-        val dlg = AlertDialog.Builder(act).setTitle("آپدیت نوا").setView(box)
-            .setCancelable(false).show()
+        if (act.isFinishing || act.isDestroyed) return
+        val dlg = NavaDialog(act,"به‌روزرسانی نوا","در حال دریافت نسخه جدید",
+            "در حال برقراری ارتباط…",showProgress = true,cancelable = false).show()
         io.execute {
             try {
                 val dir = File(act.cacheDir, "updates").apply { mkdirs() }
@@ -113,6 +103,10 @@ object Updater {
                 if (conn.responseCode != 200) throw Exception("http ${conn.responseCode}")
                 val total = conn.contentLengthLong
                 var done = 0L
+                var lastPct = -1
+                act.runOnUiThread {
+                    if (dlg.isShowing) dlg.setProgress(if(total > 0) 0 else null,"در حال دانلود نسخه جدید…")
+                }
                 conn.inputStream.use { inp ->
                     out.outputStream().use { os ->
                         val buf = ByteArray(64 * 1024)
@@ -120,19 +114,34 @@ object Updater {
                             val n = inp.read(buf); if (n < 0) break
                             os.write(buf, 0, n); done += n
                             if (total > 0) {
-                                val pct = (done * 100 / total).toInt()
-                                act.runOnUiThread { bar.progress = pct; label.text = "در حال دانلود آپدیت… ٪$pct" }
+                                val pct = (done * 100 / total).toInt().coerceIn(0,100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    act.runOnUiThread {
+                                        if (dlg.isShowing) dlg.setProgress(pct,"در حال دانلود نسخه جدید…")
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                act.runOnUiThread {
+                    if (dlg.isShowing) dlg.setProgress(null,"در حال بررسی فایل به‌روزرسانی…")
+                }
                 if (sha.isNotBlank() && !sha256(out).equals(sha, true))
                     throw Exception("sha mismatch")
-                act.runOnUiThread { dlg.dismiss(); install(act, out) }
+                act.runOnUiThread {
+                    dlg.dismiss()
+                    if (!act.isFinishing && !act.isDestroyed) install(act,out)
+                }
             } catch (e: Exception) {
                 act.runOnUiThread {
                     dlg.dismiss()
-                    Toast.makeText(act, "دانلود آپدیت نشد؛ اینترنت رو چک کن و دوباره اپ رو باز کن", Toast.LENGTH_LONG).show()
+                    if (!act.isFinishing && !act.isDestroyed)
+                        NavaDialog(act,"به‌روزرسانی نوا","دانلود کامل نشد",
+                            "اتصال اینترنت رو بررسی کن و دوباره تلاش کن.",
+                            positive = "تلاش دوباره",negative = "بعداً",
+                            onPositive = { download(act,apkUrl,sha) }).show()
                 }
             }
         }
@@ -140,14 +149,13 @@ object Updater {
 
     private fun install(act: Activity, apk: File) {
         if (Build.VERSION.SDK_INT >= 26 && !act.packageManager.canRequestPackageInstalls()) {
-            AlertDialog.Builder(act)
-                .setTitle("اجازه نصب")
-                .setMessage("برای آپدیت خودکار، یک بار به نوا اجازه نصب بده؛ بعدش آپدیت‌ها داخل خود اپ انجام می‌شن.")
-                .setPositiveButton("رفتن به تنظیمات") { _, _ ->
+            NavaDialog(act,"به‌روزرسانی نوا","اجازه نصب نسخه جدید",
+                "برای نصب آپدیت، یک بار به نوا اجازه نصب بده.",
+                positive = "رفتن به تنظیمات",negative = "بعداً",
+                onPositive = {
                     act.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + act.packageName)))
-                }
-                .setNegativeButton("بعداً", null).show()
+                }).show()
             return
         }
         val uri = Uri.parse("content://ir.nava.music.files/" + apk.name)

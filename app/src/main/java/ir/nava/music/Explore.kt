@@ -51,10 +51,16 @@ object Explore {
         val out = mutableListOf<Track>()
         for (i in 0 until data.length()) {
             val r = data.getJSONObject(i)
+            val artistInfo = r.optJSONObject("artist")
+            val artistName = artistInfo?.optString("name", "نامشخص") ?: "نامشخص"
+            // Artist portraits are already in this response; separate from album covers.
+            if (artistInfo != null && artistInfo.optLong("id") > 0)
+                ArtistPortraits.remember(artistName,
+                    listOf("picture_medium", "picture_small", "picture_big").map { artistInfo.optString(it) })
             val preview = r.optString("preview"); if (preview.isBlank()) continue
             val album = r.optJSONObject("album")
             out.add(Track(id = r.optLong("id"), title = r.optString("title", "نامشخص"),
-                artist = KB.cleanArtist(r.optJSONObject("artist")?.optString("name", "نامشخص") ?: "نامشخص"),
+                artist = KB.cleanArtist(artistName),
                 album = album?.optString("title", "") ?: "",
                 durationMs = r.optLong("duration", 30) * 1000,
                 dateAddedSec = 0, dateModifiedSec = 0, albumId = 0, uri = preview, isPreview = true,
