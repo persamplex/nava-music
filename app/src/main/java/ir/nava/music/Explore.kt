@@ -44,7 +44,7 @@ object Explore {
         val url = "https://api.deezer.com/search?limit=$limit&q=" + URLEncoder.encode(term, "UTF-8")
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 6000; conn.readTimeout = 8000
-        conn.setRequestProperty("User-Agent", "Nava/2.8")
+        conn.setRequestProperty("User-Agent", "Nava/2.9")
         val text = try { conn.inputStream.bufferedReader().use { it.readText() } }
             finally { conn.disconnect() }
         val data = JSONObject(text).optJSONArray("data") ?: return emptyList()
@@ -58,7 +58,7 @@ object Explore {
                 album = album?.optString("title", "") ?: "",
                 durationMs = r.optLong("duration", 30) * 1000,
                 dateAddedSec = 0, dateModifiedSec = 0, albumId = 0, uri = preview, isPreview = true,
-                artworkUrl = album?.optString("cover_medium")?.takeIf { it.isNotBlank() },
+                artworkUrl = listOf("cover_xl","cover_big","cover_medium").firstNotNullOfOrNull { album?.optString(it)?.takeIf { u -> u.isNotBlank() } },
                 catalogGenre = null))
         }
         return out
@@ -76,7 +76,7 @@ object Explore {
         LookupPacer.apple.acquire(!metadataOnly)
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 6000; conn.readTimeout = 8000
-        conn.setRequestProperty("User-Agent", "Nava/2.7")
+        conn.setRequestProperty("User-Agent", "Nava/2.9")
         conn.setRequestProperty("Accept-Encoding", "gzip")
         val text = try {
             if (conn.responseCode == 429) LookupPacer.apple.throttle(conn.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L)
@@ -94,7 +94,7 @@ object Explore {
                 artist = KB.cleanArtist(r.optString("artistName", "نامشخص")),
                 album = r.optString("collectionName", ""), durationMs = r.optLong("trackTimeMillis", 30000),
                 dateAddedSec = 0, dateModifiedSec = 0, albumId = 0, uri = preview, isPreview = true,
-                artworkUrl = r.optString("artworkUrl100").replace("100x100", "300x300"),
+                artworkUrl = r.optString("artworkUrl100").replace("100x100", "1000x1000"),
                 catalogGenre = r.optString("primaryGenreName")
             ))
         }

@@ -284,8 +284,18 @@ class MainActivity : Activity() {
         Telemetry.init(this)
         Telemetry.log("app_open")
         Telemetry.flush()
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
+        // edge-to-edge: transparent bars, blur/gradient runs under them, light icons
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+        }
         buildUi()
         PlayerService.listener = { handler.post { refreshPlayerUi() } }
         val completed = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
@@ -727,6 +737,13 @@ class MainActivity : Activity() {
         nowPlaying = player()
         root.addView(nowPlaying,-1,-1)
         setContentView(root)
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            val top = insets.systemWindowInsetTop; val bottom = insets.systemWindowInsetBottom
+            main.setPadding(0, top, 0, bottom)
+            nowPlaying.setPadding(dp(16), top, dp(16), bottom + dp(12))
+            insets
+        }
+        root.requestApplyInsets()
         render()
     }
     private fun status() {
@@ -910,7 +927,7 @@ class MainActivity : Activity() {
             // explore list: no like/dislike icons at all
             r.like.visibility = if (t.isPreview) View.GONE else View.VISIBLE
             if (!t.isPreview) ratingButtons(r.like,r.dislike,t)
-            loadArt(t,r.cover)
+            loadArt(t,r.cover,true,dp(168))
             return r
         }
     }
@@ -1130,11 +1147,11 @@ class MainActivity : Activity() {
         if (PlayerService.loading) tasteText.text = "در حال بارگذاری پیش‌نمایش…"
         ratingButtons(npLike,npDislike,t)
         enterCover(t)
-        loadArt(t,miniArt); loadArt(t,npArt,false)
-        paintNpBackground(t,artCache[t.key])
+        loadArt(t,miniArt,true,dp(144)); loadArt(t,npArt,false,dp(1080))
+        paintNpBackground(t,artCache[t.key + "@" + dp(1080)] ?: artCache[t.key + "@" + dp(168)])
         adapter.notifyDataSetChanged()
     }
-    private val artCache = android.util.LruCache<String,Bitmap>(32)
+    private val artCache = android.util.LruCache<String,Bitmap>(48)
     private val missing = mutableSetOf<String>()
     private fun paintNpBackground(t: Track, bmp: Bitmap?) {
         if (npBgKey == t.key && bmp == null) return
@@ -1159,41 +1176,71 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun loadArt(t: Track, iv: ImageView, animate: Boolean = true) {
-        iv.tag = t.key
-        val cached = artCache[t.key]
-        if (cached != null) { iv.setImageBitmap(cached); return }
-        // کاور پیش‌فرض فوری، هیچ‌وقت جای خالی خاکستری نیست
-        iv.setImageBitmap(Cover.placeholder(t.title, t.artist))
-        if (t.key in missing) return // قبلاً تلاش شده و کاور واقعی ندارد
+    private fun decodeSized(bytes: ByteArray, target: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= target && bounds.outHeight / (sample * 2) >= target) sample *= 2
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample; inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun loadArt(t: Track, iv: ImageView, animate: Boolean = true, target: Int = 512) {
+        val cacheKey = t.key + "@" + target
+        iv.tag = cacheKey
+        artCache[cacheKey]?.let { iv.setImageBitmap(it); return }
+        // progressive: any smaller cached copy first, else light placeholder (no main-thread heavy draw)
+        val smaller = artCache[t.key + "@" + dp(168)] ?: artCache[t.key + "@" + dp(144)]
+        iv.setImageBitmap(smaller ?: Cover.placeholder(t.title, t.artist, 192))
+        if (cacheKey in missing) return
         io.execute {
             val coverStart = System.currentTimeMillis()
             var bmp: Bitmap? = null
             try {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                bmp = if (!t.isPreview && t.albumId > 0) {
-                    val uri = Uri.parse("content://media/external/audio/albumart/${t.albumId}")
-                    contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-                } else if (t.artworkUrl != null) {
-                    URL(t.artworkUrl).openStream().use { BitmapFactory.decodeStream(it, null, opts) }
-                } else null
+                bmp = when {
+                    !t.isPreview && target > dp(400) -> {
+                        // local hi-res: embedded picture first, album art fallback
+                        val embedded = runCatching {
+                            val r = android.media.MediaMetadataRetriever()
+                            try { r.setDataSource(this, Uri.parse(t.uri)); r.embeddedPicture }
+                            finally { r.release() }
+                        }.getOrNull()
+                        embedded?.let { decodeSized(it, target) }
+                            ?: if (t.albumId > 0) contentResolver.openInputStream(
+                                Uri.parse("content://media/external/audio/albumart/${t.albumId}"))
+                                ?.use { decodeSized(it.readBytes(), target) } else null
+                    }
+                    !t.isPreview && t.albumId > 0 -> contentResolver.openInputStream(
+                        Uri.parse("content://media/external/audio/albumart/${t.albumId}"))
+                        ?.use { decodeSized(it.readBytes(), target) }
+                    t.artworkUrl != null -> {
+                        val conn = URL(t.artworkUrl).openConnection() as java.net.HttpURLConnection
+                        conn.connectTimeout = 6000; conn.readTimeout = 8000
+                        try { conn.inputStream.use { decodeSized(it.readBytes(), target) } }
+                        finally { conn.disconnect() }
+                    }
+                    else -> null
+                }
             } catch (e: Exception) {}
             coverLoads++; coverMs += System.currentTimeMillis() - coverStart
             if (bmp == null) coverMissing++
             if (coverLoads % 20 == 0) Telemetry.log("cover_load", JSONObject()
                 .put("loads", coverLoads).put("avgMs", coverMs / coverLoads)
-                .put("missing", coverMissing).put("cacheSize", artCache.size()))
-            if (bmp == null) handler.post { missing.add(t.key) } else artCache.put(t.key,bmp)
+                .put("missing", coverMissing).put("cacheSize", artCache.size())
+                .put("target", target))
+            if (bmp == null) handler.post { missing.add(cacheKey) } else artCache.put(cacheKey, bmp)
             if (bmp != null) handler.post {
-                if (iv.tag == t.key) {
-                    if (animate) {
-                        iv.alpha = 0.4f
-                        iv.animate().alpha(1f).setDuration(300).start()
-                    }
+                if (isDestroyed) return@post
+                if (iv.tag == cacheKey) {
                     iv.setImageBitmap(bmp)
+                    if (animate) { iv.alpha = 0.55f; iv.animate().alpha(1f).setDuration(220).start() }
                 }
                 if (PlayerService.current?.key == t.key) paintNpBackground(t, bmp)
             }
         }
     }
+
 }
