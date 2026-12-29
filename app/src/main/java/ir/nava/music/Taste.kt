@@ -63,7 +63,7 @@ object KB {
             putIfAbsent(norm(it), d)
         }
         group("رپ فارسی","021kid|021 kid|chvrsi|charsi|چرسی|hoomaan|kagan|کاگان|sadegh|صادق|هیچ کس|یاسر بختیاری|زدبازی|زد بازی|zedbazi|zed bazi|behzad leito|leito|لیتو|کوروش|koorosh|arta|آرتا|sami low|the don|تیک تاک|tik taak|putak|پوتک|رضا پیشرو|pishro|ali sorena|هیپهاپولوژیست|hiphopologist|hich kas|حصین ابلیس|mehrad hidden|saarsoor|sepahr khalse|khalse|ali geramy|quf|shayea|reza khalvat|هیچکس|هیپ هاپولوژیست|شاپور|shapur|neemski|نمسکی|amin ti jay|امین تی جی")
-        group("پاپ فارسی","محسن ابراهیم زاده|محسن ابراهیم‌زاده|mohsen ebrahimzadeh|علیرضا طلیسچی|farzad farzin|فرزاد فرزین|رضا بهرام|reza bahram|سیروان خسروی|sirvan khosravi|زانیار خسروی|ماکان بند|macan band|هوروش بند|hoorosh band|mohsen chavoshi|moein|معین|هایده|hayedeh|مهستی|mahasti|ابی|شادمهر عقیلی|داریوش اقبالی|ahmad solo|بهنام بانی|رضا صادقی")
+        group("پاپ فارسی","ali abdolmaleki|علی عبدالمالکی|محسن ابراهیم زاده|محسن ابراهیم‌زاده|mohsen ebrahimzadeh|علیرضا طلیسچی|farzad farzin|فرزاد فرزین|رضا بهرام|reza bahram|سیروان خسروی|sirvan khosravi|زانیار خسروی|ماکان بند|macan band|هوروش بند|hoorosh band|mohsen chavoshi|moein|معین|هایده|hayedeh|مهستی|mahasti|ابی|شادمهر عقیلی|داریوش اقبالی|ahmad solo|بهنام بانی|رضا صادقی")
         group("سنتی","علیرضا قربانی|alireza ghorbani|شهرام ناظری|shahram nazeri|همایون شجریان|mohammad reza shajarian|کیهان کلهر")
         group("راک فارسی","کاوه آفاق|kaveh afagh|چارتار|پالت")
         group("رپ خارجی","kendrick lamar|lil wayne|lil peep|lil uzi vert|tupac|2pac|nas|j cole|playboi carti|future|asap rocky|21 savage|50 cent|snoop dogg|mac miller")
@@ -91,14 +91,42 @@ object KB {
         "کانتری" to "country", "رگی" to "reggae", "لاتین" to "latin|reggaeton",
         "لوفای" to "lo fi|lofi", "بی‌کلام" to "instrumental|بی کلام")
     private val splitArtists = Regex("""(?i)\s*(?:[,،;&/+]|(?:\s+(?:ft|feat|featuring|x|و)\.?\s+))\s*""")
+    private val artistsCompact by lazy {
+        artists.entries.associate { it.key.replace(" ", "") to it.value }
+    }
     private fun artistTags(raw: String): Tags? {
         val key = norm(raw)
         artists[key]?.let { return it }
+        artistsCompact[key.replace(" ", "")]?.let { return it }
         return splitArtists.split(raw).firstNotNullOfOrNull { part ->
             val n = norm(part)
-            artists[n] ?: artists[n.substringAfterLast(' ')].takeIf { n.substringAfterLast(' ') in
+            artists[n] ?: artistsCompact[n.replace(" ", "")]
+                ?: artists[n.substringAfterLast(' ')].takeIf { n.substringAfterLast(' ') in
                 setOf("شجریان","shajarian","chavoshi","yeganeh","سورنا","پیشرو","شادمهر","shadmehr","تتلو") }
         }
+    }
+    fun isKnownArtist(raw: String): Boolean = artistTags(raw) != null
+    fun isPersianArtist(raw: String): Boolean =
+        artistTags(raw)?.genre?.let { it.endsWith("فارسی") || it == "سنتی" } == true ||
+            raw.any { it.code in 0x600..0x6FF }
+    /** Longest known-artist prefix/suffix in a space-only name: "Hiphopologist Darya". */
+    fun matchArtistEdge(raw: String): Pair<String, String>? {
+        val words = norm(raw).split(' ').filter { it.isNotBlank() }
+        if (words.size < 2) return null
+        for (count in minOf(4, words.size - 1) downTo 1) {
+            val head = words.take(count).joinToString(" ")
+            if (artists.containsKey(head) || artistsCompact.containsKey(head.replace(" ", "")))
+                return head to words.drop(count).joinToString(" ")
+            val tail = words.takeLast(count).joinToString(" ")
+            if (artists.containsKey(tail) || artistsCompact.containsKey(tail.replace(" ", "")))
+                return tail to words.dropLast(count).joinToString(" ")
+        }
+        // concatenated camel/compact: aliabdolmaleki... after site-tag stripping
+        val compact = words.joinToString("")
+        val hit = artistsCompact.keys.filter { it.length >= 5 && compact.startsWith(it) && compact.length > it.length }
+            .maxByOrNull { it.length }
+        if (hit != null) return hit to compact.removePrefix(hit)
+        return null
     }
 
     fun tagsFor(artist: String, title: String, catalogGenre: String? = null): Tags {
@@ -116,6 +144,7 @@ object KB {
             hint in listOf("رپ","راک","پاپ") -> when {
                 "persian" in value || "فارسی" in value || "iranian" in value -> "$hint فارسی"
                 base?.genre?.endsWith("فارسی") == true -> base.genre
+                isPersianArtist(artist) -> "$hint فارسی"
                 base?.genre?.startsWith("$hint ") == true -> base.genre
                 else -> hint!!
             }
@@ -152,8 +181,79 @@ class Signals(ctx: Context) {
         e.put("last",now)
         save()
     }
-    fun setLiked(key: String, liked: Boolean) { entry(key).put("liked", liked); save() }
-    fun isLiked(key: String) = data.optJSONObject(key)?.optBoolean("liked", false) ?: false
+    fun setLiked(key: String, liked: Boolean) { setRating(key, if (liked) 1 else 0) }
+    fun isLiked(key: String) = rating(key) > 0
+    /** +1 like, -1 dislike, 0 none. Old heart "liked" state migrates to +1. */
+    fun rating(key: String): Int {
+        val e = data.optJSONObject(key) ?: return 0
+        if (e.has("rating")) return e.optInt("rating", 0)
+        return if (e.optBoolean("liked", false)) 1 else 0
+    }
+    fun setRating(key: String, value: Int) {
+        val e = entry(key); e.put("rating", value); e.put("liked", value > 0)
+        e.put("last", System.currentTimeMillis()); save()
+    }
+    fun isDisliked(key: String) = rating(key) < 0
+    fun artistDislikes(artist: String): Double =
+        data.optJSONObject("artist:" + ArtistNames.primary(artist))?.optDouble("dislikeArtist", 0.0) ?: 0.0
+    fun bumpArtistDislike(artist: String, by: Double) {
+        if (artist.isBlank() || artist == "نامشخص") return
+        bump("artist:" + ArtistNames.primary(artist), "dislikeArtist", by)
+    }
+
+    /** Downloaded songs are full taste: strongest signal, stored as taste entries. */
+    data class Downloaded(val artist: String, val genre: String, val moods: List<String>,
+                          val styles: List<String>, val at: Long)
+    fun recordDownload(t: Track) {
+        val arr = data.optJSONArray("downloaded") ?: org.json.JSONArray().also { data.put("downloaded", it) }
+        // replace same artist+title-ish entry instead of stacking duplicates
+        val canon = ArtistNames.primary(t.artist)
+        for (i in arr.length() - 1 downTo 0) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (ArtistNames.primary(o.optString("artist")) == canon &&
+                o.optString("title").equals(t.title, true)) arr.remove(i)
+        }
+        arr.put(JSONObject().put("artist", t.artist).put("title", t.title)
+            .put("genre", t.tags.genre).put("moods", org.json.JSONArray(t.tags.moods))
+            .put("styles", org.json.JSONArray(t.tags.styles)).put("at", System.currentTimeMillis()))
+        while (arr.length() > 200) arr.remove(0)
+        bump(t.key, "downloaded")
+        setRating(t.key, 1)
+        save()
+    }
+    fun downloaded(): List<Downloaded> {
+        val arr = data.optJSONArray("downloaded") ?: return emptyList()
+        fun list(o: JSONObject, k: String): List<String> {
+            val a = o.optJSONArray(k) ?: return emptyList()
+            return (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
+        }
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            Downloaded(o.optString("artist"), o.optString("genre"), list(o, "moods"),
+                list(o, "styles"), o.optLong("at", 0L))
+        }
+    }
+
+    /** Source breakdown for taste logs: how much each signal family contributes. */
+    fun sourceStats(tracks: List<Track>): Map<String, Double> {
+        var library = 0.0; var plays = 0.0; var repeatStay = 0.0
+        var likes = 0.0; var dislikes = 0.0; var skips = 0.0
+        for (t in tracks) {
+            val now = System.currentTimeMillis() / 1000
+            val fileTime = max(t.dateAddedSec, t.dateModifiedSec)
+            val ageDays = if (fileTime > 0) max(0.0, (now - fileTime) / 86400.0) else 365.0
+            library += 0.5 + 1.5 * exp(-ageDays / 120.0)
+            val e = data.optJSONObject(t.key) ?: continue
+            plays += 0.6 * ln(1 + e.optDouble("plays", 0.0)) + 1.0 * ln(1 + e.optDouble("complete", 0.0))
+            repeatStay += 1.8 * ln(1 + e.optDouble("repeat", 0.0)) + 0.8 * ln(1 + e.optDouble("stayed", 0.0))
+            when (rating(t.key)) { 1 -> likes += 2.0; -1 -> dislikes += 3.5 }
+            skips += 0.9 * ln(1 + e.optDouble("skip", 0.0))
+        }
+        return linkedMapOf(
+            "libraryRecency" to library, "playsComplete" to plays,
+            "repeatStay" to repeatStay, "likes" to likes, "dislikes" to dislikes,
+            "skips" to skips, "downloads" to downloaded().size * 5.0)
+    }
     fun isDismissed(key: String) = (data.optJSONObject(key)?.optDouble("dismiss", 0.0) ?: 0.0) > 0
 
     /** وزن سلیقه یک آهنگ: تازگی فایل × (پخش + تکمیل + ریپیت/ماندن + لایک − رد کردن) */
@@ -178,7 +278,8 @@ class Signals(ctx: Context) {
             val skips = e.optDouble("skip", 0.0)
             listen += 0.6 * ln(1 + plays) + 1.0 * ln(1 + completes) +
                 1.8 * ln(1 + repeats) + 0.8 * ln(1 + stayed) +
-                (if (e.optBoolean("liked", false)) 2.0 else 0.0) - 0.9 * ln(1 + skips)
+                (when (rating(t.key)) { 1 -> 2.0; -1 -> -3.5; else -> 0.0 }) +
+                5.0 * ln(1 + e.optDouble("downloaded", 0.0)) - 0.9 * ln(1 + skips)
             // آخرین پخش نزدیک = فاز فعلی کاربر
             val last = e.optLong("last", 0)
             if (last > 0) {
@@ -206,7 +307,7 @@ fun recentProfile(tracks: List<Track>, signals: Signals): Profile {
     fun contribute(group: List<Track>, share: Double, decay: Double) {
         if (group.isEmpty() || share <= 0.0) return
         // cap single-track influence
-        val scores = group.mapIndexed { i,t -> signals.weight(t).coerceIn(0.1,4.0)*exp(-i/decay) }
+        val scores = group.mapIndexed { i,t -> signals.weight(t).coerceIn(0.1,6.0)*exp(-i/decay) }
         val sum = scores.sum(); if (sum <= 0.0) return
         group.forEachIndexed { i,t -> weights[t.key] = (weights[t.key] ?: 0.0) + share*scores[i]/sum }
     }
@@ -223,6 +324,24 @@ fun recentProfile(tracks: List<Track>, signals: Signals): Profile {
         if (t.artist != "نامشخص") {
             val canon = ArtistNames.primary(t.artist)
             if (canon.isNotBlank()) { a[canon] = (a[canon] ?: 0.0) + w; display.putIfAbsent(canon, t.artist) }
+        }
+    }
+    // Downloaded songs = full taste: strongest source, up to ~35% of profile.
+    val dl = signals.downloaded()
+    if (dl.isNotEmpty()) {
+        val share = 0.35 * minOf(1.0, dl.size / 3.0)
+        val nowMs = System.currentTimeMillis()
+        val scores = dl.map { exp(-max(0.0, (nowMs - it.at) / 86400000.0) / 90.0) }
+        val sum = scores.sum()
+        if (sum > 0) dl.forEachIndexed { i, d ->
+            val w = share * scores[i] / sum
+            if (d.genre.isNotBlank() && d.genre != "نامشخص") g[d.genre] = (g[d.genre] ?: 0.0) + w
+            d.moods.forEachIndexed { j, mood -> m[mood] = (m[mood] ?: 0.0) + w / (j + 1) }
+            d.styles.forEach { st -> s[st] = (s[st] ?: 0.0) + w }
+            val canon = ArtistNames.primary(d.artist)
+            if (canon.isNotBlank() && d.artist != "نامشخص") {
+                a[canon] = (a[canon] ?: 0.0) + w; display.putIfAbsent(canon, d.artist)
+            }
         }
     }
     // Per-artist cap with diminishing returns: no artist may dominate the profile.

@@ -130,4 +130,24 @@ object Telemetry {
     fun profile(p: Profile): JSONObject = JSONObject()
         .put("genres", shares(p.genres)).put("moods", shares(p.moods))
         .put("styles", shares(p.styles)).put("artists", shares(p.artists, 10))
+
+    /** Taste snapshot + where the taste came from (source breakdown). */
+    fun profileWithSources(p: Profile, tracks: List<Track>, signals: Signals): JSONObject {
+        val stats = signals.sourceStats(tracks)
+        val dl = signals.downloaded()
+        return profile(p)
+            .put("sources", shares(stats.entries.map { it.key to it.value }, 10))
+            .put("sourceCounts", JSONObject()
+                .put("libraryTracks", tracks.size)
+                .put("liked", tracks.count { signals.rating(it.key) > 0 })
+                .put("disliked", tracks.count { signals.rating(it.key) < 0 })
+                .put("downloads", dl.size))
+            .put("downloadTaste", JSONObject()
+                .put("genres", shares(dl.groupingBy { it.genre }.eachCount()
+                    .entries.map { it.key to it.value.toDouble() }.sortedByDescending { it.second }, 8))
+                .put("artists", shares(dl.groupingBy { ArtistNames.primary(it.artist) }.eachCount()
+                    .entries.map { it.key to it.value.toDouble() }.sortedByDescending { it.second }, 8))
+                .put("moods", shares(dl.flatMap { it.moods }.groupingBy { it }.eachCount()
+                    .entries.map { it.key to it.value.toDouble() }.sortedByDescending { it.second }, 8)))
+    }
 }

@@ -15,18 +15,47 @@ object Library {
     private val splitRe = Regex("""\s*[-–—|]\s+|\s+[-–—|]\s*""")
     private val spam = Regex("""(?i)(?:https?://|www\.|@)[^\s\])]+|[\p{L}\d-]+(?:\.[\p{L}\d-]+)*\.(?:com|ir|net|org|io|co|me|biz|info|music|xyz|cc|site|download|pro|vip|us|in|top|tv|de|ru)\b[^\s\])]*|\b(?:128|192|256|320)\s*(?:kbps|k)\b""")
     private val suffix = Regex("""(?i)(?:[\s|–—-]+(?:128|192|256|320|upmusics?|musics?[- ]?fa|musicdel|musicday|nex1music|rozmusic|downloadmusic|melovaz|musico))+$""")
+    private val siteTag = Regex("""(?i)[\[\(][^\]\)]*(?:\.ir|\.com|music|cafeh|viral|roz|nex1|upmusics?|melovaz|radiojavan)[^\]\)]*[\]\)]""")
+    private val siteConcat = Regex("""(?i)(?:rozmusiccom|cafehmusicir|musicviralir|nex1music|upmusic|musicdel|melovaz|radiojavan|ahangjadid)""")
+    private val uuidRe = Regex("""(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$""")
+    private val genericNames = setOf("ahang jadid", "آهنگ جدید", "new song", "unknown",
+        "untitled", "track", "demo", "test", "نامشخص", "music", "song")
+    fun cleanName(raw: String): String = raw
+        .replace(siteTag, " ").replace(siteConcat, " ")
+        .replace(spam, " ").replace(emptyRe, " ")
+        .replace('_', ' ').replace(wsRe, " ")
+        .trim(' ', '-', '|', '–', '—', '.', '[', ']', '(', ')')
     fun names(filename: String): Pair<String,String> {
-        val clean = filename.replace(extRe,"")
-            .replace('_',' ').replace(tsRe,"")
-            .replace(spam," ").replace(emptyRe," ")
-            .replace(numRe,"")
+        var clean = filename.replace(extRe,"").replace(tsRe,"")
+        if (uuidRe.matches(clean.trim())) return "نامشخص" to "نامشخص"
+        clean = cleanName(clean.replace('.', ' '))
+            .replace(numRe,"").replace(suffix,"").replace(ahangRe,"")
             .replace(wsRe," ").trim(' ','-','|','–','—')
-            .replace(suffix,"").replace(ahangRe,"")
+        clean = cleanName(clean)
+        if (clean.isBlank() || clean.lowercase() in genericNames) return "نامشخص" to "نامشخص"
         val parts = clean.split(splitRe,limit=2)
-        val split = if (parts.size == 1 && clean.count { it == '-' } == 1) clean.split('-') else parts
-        val artist = if (split.size == 2) split.first().trim().ifBlank { "نامشخص" } else "نامشخص"
-        if (artist == "نامشخص") ArtistNames.fromTitle(clean.replace('-', ' '))?.let { return it }
-        return artist to split.last().replace('-', ' ').trim().ifBlank { "نامشخص" }
+        val split = when {
+            parts.size == 2 -> parts
+            clean.contains('-') -> clean.split('-', limit = 2)
+            else -> parts
+        }
+        if (split.size == 2) {
+            var a = cleanName(split.first()); var t = cleanName(split.last().replace('-', ' '))
+            // generic title parsed as artist, or reversed title-artist
+            if (a.lowercase() in genericNames) a = "نامشخص"
+            if (t.lowercase() in genericNames) t = "نامشخص"
+            if (a != "نامشخص" && !KB.isKnownArtist(a) && KB.isKnownArtist(t)) {
+                val tmp = a; a = t; t = tmp
+            }
+            if (a == "نامشخص") KB.matchArtistEdge(t)?.let { return it }
+            return a.ifBlank { "نامشخص" } to t.ifBlank { "نامشخص" }
+        }
+        // space-only: known artist at start/end, else alias prefix
+        KB.matchArtistEdge(clean)?.let { (a, t) ->
+            return a to t.ifBlank { "نامشخص" }
+        }
+        ArtistNames.fromTitle(clean)?.let { return it }
+        return "نامشخص" to clean.ifBlank { "نامشخص" }
     }
     private val featRe = Regex("""(?i)[\(\[]?\s*(?:feat\.?|ft\.?|featuring)\s+([^\)\]]+)[\)\]]?""")
     private fun meta(v: String?) = v?.trim()?.takeIf {
@@ -40,7 +69,7 @@ object Library {
         var unknownArtist = 0; var unknownGenre = 0; var coverPresent = 0
         val parseFail = mutableMapOf<String,Int>()
         val unknownPatterns = mutableMapOf<String,Int>()
-        val cache = context.getSharedPreferences("scan_cache_v1", Context.MODE_PRIVATE)
+        val cache = context.getSharedPreferences("scan_cache_v2", Context.MODE_PRIVATE)
         val cacheEdit = cache.edit()
         val uri = Audio.EXTERNAL_CONTENT_URI
         val cols = arrayOf(Audio._ID,Audio.DISPLAY_NAME,Audio.DURATION,Audio.DATE_ADDED,Audio.DATE_MODIFIED,Audio.ALBUM_ID,
@@ -75,8 +104,13 @@ object Library {
                 }
                 cacheMiss++
                 val m0 = System.nanoTime()
-                val metaTitle = meta(c.getString(iTitle)); val metaArtist = meta(c.getString(iArtist))
-                val metaAlbumArtist = meta(c.getString(iAlbumArtist)); val metaGenre = meta(c.getString(iGenre))
+                val metaTitle = meta(c.getString(iTitle))?.let { cleanName(it) }
+                    ?.takeIf { it.isNotBlank() && it.lowercase() !in genericNames }
+                val metaArtist = meta(c.getString(iArtist))?.let { cleanName(it) }
+                    ?.takeIf { it.isNotBlank() && it.lowercase() !in genericNames }
+                val metaAlbumArtist = meta(c.getString(iAlbumArtist))?.let { cleanName(it) }
+                    ?.takeIf { it.isNotBlank() && it.lowercase() !in genericNames }
+                val metaGenre = meta(c.getString(iGenre))
                 if (metaTitle != null) hasTitle++
                 if (metaArtist != null) hasArtist++
                 if (metaAlbumArtist != null) hasAlbumArtist++
@@ -94,6 +128,7 @@ object Library {
                     title = title.replace(m.value, " ").replace(wsRe," ").trim(' ','-')
                 }
                 if (title.isBlank()) title = fileTitle
+                if (artist == "نامشخص") KB.matchArtistEdge(title)?.let { (a, t) -> artist = a; if (t.isNotBlank()) title = t }
                 val cleanArtist = KB.cleanArtist(artist)
                 parseNs += System.nanoTime() - p0
                 if (cleanArtist == "نامشخص") {

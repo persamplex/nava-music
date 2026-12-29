@@ -91,31 +91,59 @@ object Explore {
         private val seen = hashSetOf<String>()
         private val ids = hashSetOf<Long>()
         private var faCount = 0; private var otherCount = 0
+        val rejected = mutableMapOf<String, Int>()
+        private fun reject(reason: String) { rejected[reason] = (rejected[reason] ?: 0) + 1 }
+        private val genericTitles = setOf("ahang jadid", "آهنگ جدید", "new song", "unknown",
+            "untitled", "demo", "test", "track", "نامشخص")
+        private fun genericTitle(title: String): Boolean {
+            val t = title.trim().lowercase()
+            return t in genericTitles || t.matches(Regex("""(?i)(ahang jadid|آهنگ جدید|new song|track|untitled|unknown|demo|test)[\s\d._-]*""")) ||
+                t.length < 2
+        }
         private fun identity(t: Track) = SongSearch.normalize(t.key).lowercase()
             .replace("ي","ی").replace("ك","ک").replace(" ","")
         fun add(found: List<Track>, library: KnownSongs, signals: Signals) {
             for (t in found) {
                 val style = t.tags.genre
-                if (genre.isNotEmpty() && style != genre) continue
-                val isFa = style.endsWith("فارسی") || style == "سنتی"
+                if (genre.isNotEmpty() && style != genre) { reject("genre_mismatch"); continue }
+                // --- quality gate: no placeholder junk in explore ---
+                if (genericTitle(t.title)) { reject("generic_title"); continue }
+                if (t.artist.isBlank() || t.artist == "نامشخص" ||
+                    t.artist.trim().lowercase() in genericTitles) { reject("unknown_artist"); continue }
+                if (t.uri.isBlank() || !t.uri.startsWith("http")) { reject("no_preview"); continue }
+                if (t.artworkUrl.isNullOrBlank()) { reject("no_cover"); continue }
+                if (style == "نامشخص") { reject("unknown_genre"); continue }
+                val knownArtist = KB.isKnownArtist(t.artist) ||
+                    profile.artists.take(20).any { ArtistNames.same(it.first, t.artist) }
+                val genreMatch = profile.genres.take(4).any { it.first == style }
+                val moodMatch = profile.moods.take(3).any { it.first in t.tags.moods }
+                if (!knownArtist && !genreMatch) { reject("low_relevance"); continue }
+                if (!knownArtist && !moodMatch && profile.genres.isNotEmpty()) { reject("low_metadata"); continue }
+                val isFa = style.endsWith("فارسی") || style == "سنتی" || KB.isPersianArtist(t.artist)
                 if (genre.isEmpty() && persianDominant(profile) && !isFa) {
-                    // foreign/generic is only a small discovery slice (~<=20%)
-                    if (otherCount >= maxOf(3, faCount / 4)) continue
+                    // foreign is only a small discovery slice; enforce ~80% Persian
+                    if (otherCount >= maxOf(2, faCount / 4)) { reject("foreign_quota"); continue }
+                    if (!knownArtist) { reject("foreign_unknown_artist"); continue }
                 }
                 val key = identity(t)
-                if (key in seen || (t.id > 0 && t.id in ids) || library.contains(t) || signals.isDismissed(t.key)) continue
-                seen.add(key)
-                if (t.id > 0) ids.add(t.id)
-                if (style.endsWith("فارسی") || style == "سنتی") faCount++ else otherCount++
+                if (key in seen || (t.id > 0 && t.id in ids) || library.contains(t) ||
+                    signals.isDismissed(t.key) || signals.isDisliked(t.key)) { reject("duplicate_or_known"); continue }
                 val affinity = profile.genres.take(4).indexOfFirst { it.first == style }
                 val genreWeight = profile.genres.getOrNull(affinity)?.second ?: 0.0
                 val score = 6.0 * genreWeight +
                     (if (profile.artists.take(12).any { ArtistNames.same(it.first, t.artist) }) 0.8 else 0.0) +
-                    (if (profile.moods.take(2).any { it.first in t.tags.moods }) 0.6 else 0.0) +
+                    (if (knownArtist) 0.5 else 0.0) +
+                    (if (moodMatch) 0.6 else 0.0) -
+                    1.5 * signals.artistDislikes(t.artist) +
                     kotlin.random.Random.nextDouble(1.5)
+                if (score < 0.35) { reject("below_threshold"); continue }
+                seen.add(key)
+                if (t.id > 0) ids.add(t.id)
+                if (isFa) faCount++ else otherCount++
                 credits[key] = ArtistNames.credits(t.artist)
-                pool[key] = Suggestion(t,style,score)
-                for (artist in t.artist.split(" & ",", ")) {
+                pool[key] = Suggestion(t, style, score)
+                // no feedback loop: only queue known/profile artists, never junk
+                if (knownArtist) for (artist in t.artist.split(" & ", ", ")) {
                     if (artist.length in 2..80 && artist != "نامشخص" && queued.add(ArtistNames.primary(artist)))
                         queries.addLast(artist)
                 }
@@ -141,9 +169,20 @@ object Explore {
                 .thenByDescending { pool.getValue(it).score })
             val picks = mutableListOf<Suggestion>()
             val perArtist = mutableMapOf<String,Int>()
+            fun isFa(t: Track) = t.tags.genre.endsWith("فارسی") || t.tags.genre == "سنتی" ||
+                KB.isPersianArtist(t.artist)
+            val faQuota = if (genre.isEmpty() && persianDominant(profile))
+                (limit * 0.8).toInt() else 0
             while (picks.size < limit) {
                 val blocked = history.flatten().toSet()
+                val faPicked = picks.count { isFa(it.track) }
+                val slotsLeft = limit - picks.size
+                val needFa = faQuota > 0 && faPicked + slotsLeft <= faQuota + 1 && faPicked < faQuota
                 val key = candidates.firstOrNull { k ->
+                    k in pool && credits.getValue(k).none { it in blocked } &&
+                        credits.getValue(k).all { (perArtist[it] ?: 0) < 2 } &&
+                        (!needFa || isFa(pool.getValue(k).track))
+                } ?: candidates.firstOrNull { k ->
                     k in pool && credits.getValue(k).none { it in blocked } &&
                         credits.getValue(k).all { (perArtist[it] ?: 0) < 2 }
                 } ?: break

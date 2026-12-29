@@ -52,6 +52,8 @@ class PlayerService : Service() {
     private var player: MediaPlayer? = null
     private var session: MediaSession? = null
     private var startedAt = 0L
+    private val failedKeys = mutableSetOf<String>()
+    private var consecutiveFailures = 0
     private var lastKey: String? = null
     private var lastEndAt = 0L
 
@@ -103,6 +105,14 @@ class PlayerService : Service() {
 
     private fun playCurrent() {
         val t = current ?: return
+        // validate preview URL before touching MediaPlayer (error -38 loop guard)
+        if (t.isPreview && (t.uri.isBlank() || !t.uri.startsWith("http"))) {
+            if (failedKeys.add(t.key)) Telemetry.log("preview_result", Telemetry.track(t)
+                .put("ok", false).put("errorCategory", "bad_preview_url"))
+            if (++consecutiveFailures < 3 && queue.size > 1) { index = (index + 1) % queue.size; playCurrent() }
+            else { playing = false; update() }
+            return
+        }
         val sig = signals
         // ریپیت: همان آهنگ دوباره یا برگشت سریع به آن = علاقه قوی
         if (sig != null) {
@@ -121,6 +131,7 @@ class PlayerService : Service() {
                 setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setDataSource(applicationContext, Uri.parse(t.uri))
                 setOnPreparedListener {
+                    consecutiveFailures = 0
                     it.start(); playing = true; startedAt = System.currentTimeMillis(); update()
                     Telemetry.log("play_start", Telemetry.track(t))
                     if (t.isPreview) Telemetry.log("preview_result", Telemetry.track(t).put("ok", true))
@@ -129,11 +140,24 @@ class PlayerService : Service() {
                     recordStay(completed = true); lastEndAt = System.currentTimeMillis()
                     if (repeatOne) { signals?.bump(t.key, "repeat"); playCurrent() } else next(auto = true)
                 }
-                setOnErrorListener { _, what, extra ->
+                setOnErrorListener { mp, what, extra ->
+                    // dedupe: log each failed track once, release errored player,
+                    // auto-skip failed preview once, cap consecutive failures
+                    val first = failedKeys.add(t.key)
+                    if (first) {
+                        Telemetry.log("error", Telemetry.track(t).put("where", "player")
+                            .put("what", what).put("extra", extra))
+                        if (t.isPreview) Telemetry.log("preview_result", Telemetry.track(t)
+                            .put("ok", false).put("what", what))
+                        Telemetry.flush()
+                    }
+                    try { mp.release() } catch (e: Exception) {}
+                    if (player === mp) player = null
                     playing = false; update()
-                    Telemetry.log("error", Telemetry.track(t).put("where", "player")
-                        .put("what", what).put("extra", extra))
-                    if (t.isPreview) Telemetry.log("preview_result", Telemetry.track(t).put("ok", false))
+                    if (t.isPreview && ++consecutiveFailures < 3 && queue.size > 1) {
+                        index = (index + 1) % queue.size
+                        playCurrent()
+                    }
                     true
                 }
                 prepareAsync()
@@ -148,8 +172,17 @@ class PlayerService : Service() {
     }
 
     private fun resume() {
-        if (player == null) { if (index < 0 && queue.isNotEmpty()) index = 0; playCurrent(); return }
-        try { player?.start(); playing = true } catch (e: Exception) {}
+        if (player == null) {
+            if (index < 0 && queue.isNotEmpty()) index = 0
+            // never restart an errored/failed preview in a loop
+            if (current?.key in failedKeys && queue.size > 1) index = (index + 1) % queue.size
+            consecutiveFailures = 0
+            playCurrent(); return
+        }
+        try { player?.start(); playing = true } catch (e: Exception) {
+            try { player?.release() } catch (_: Exception) {}
+            player = null; playing = false
+        }
         startForeground(1, buildNotification()); update()
     }
 

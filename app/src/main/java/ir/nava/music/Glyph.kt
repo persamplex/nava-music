@@ -25,7 +25,7 @@ class Glyph(context: Context, name: String, label: String, var ink: Int, val siz
         val scale = size * resources.displayMetrics.density / 24f
         c.save()
         c.translate(width/2f, height/2f)
-        c.scale(if (symbol == "prev") -scale else scale, scale)
+        c.scale(if (symbol == "prev") -scale else scale, if (symbol.startsWith("dislike")) -scale else scale)
         c.translate(-12f,-12f)
         pen.color = ink
         pen.style = Paint.Style.STROKE
@@ -40,14 +40,22 @@ class Glyph(context: Context, name: String, label: String, var ink: Int, val siz
             c.drawRoundRect(x,y,x+w,y+h,w/2,w/2,pen)
         }
         when(symbol) {
-            "heart","liked" -> {
-                if (symbol == "liked") pen.style = Paint.Style.FILL
+            "like","liked","dislike","disliked" -> {
+                // thumbs up / down (dislike is drawn flipped vertically)
+                if (symbol == "liked" || symbol == "disliked") pen.style = Paint.Style.FILL
+                pen.strokeWidth = 1.7f
+                c.drawRoundRect(2.5f,11f,6.5f,21.5f,1f,1f,pen)
                 c.drawPath(Path().apply {
-                    moveTo(12f,21f)
-                    cubicTo(9f,18.7f,2f,14f,2f,8.5f)
-                    cubicTo(2f,3.2f,8.5f,1f,12f,6f)
-                    cubicTo(15.5f,1f,22f,3.2f,22f,8.5f)
-                    cubicTo(22f,14f,15f,18.7f,12f,21f)
+                    moveTo(6.5f,21.5f)
+                    lineTo(6.5f,11f)
+                    lineTo(10.8f,11f)
+                    lineTo(12.6f,3.6f)
+                    cubicTo(12.9f,2.3f,14.7f,2.2f,15.1f,3.5f)
+                    lineTo(14.6f,8.6f)
+                    lineTo(20.2f,8.6f)
+                    cubicTo(21.3f,8.6f,22f,9.6f,21.7f,10.7f)
+                    lineTo(19.9f,19.6f)
+                    cubicTo(19.7f,20.7f,18.7f,21.5f,17.6f,21.5f)
                     close()
                 },pen)
             }

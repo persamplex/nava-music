@@ -79,6 +79,26 @@ object Cover {
         } catch (e: Exception) { null }
     }
 
+    /** Heavy blur for the now-playing background: tiny downscale + box passes. */
+    fun blurred(bmp: Bitmap): Bitmap {
+        val small = Bitmap.createScaledBitmap(bmp, 48, 48, true)
+        var cur = small
+        repeat(3) {
+            val next = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
+            for (x in 0 until 48) for (y in 0 until 48) {
+                var r = 0; var g = 0; var b = 0; var n = 0
+                for (dx in -2..2) for (dy in -2..2) {
+                    val px = (x + dx).coerceIn(0, 47); val py = (y + dy).coerceIn(0, 47)
+                    val c = cur.getPixel(px, py)
+                    r += Color.red(c); g += Color.green(c); b += Color.blue(c); n++
+                }
+                next.setPixel(x, y, Color.rgb(r / n, g / n, b / n))
+            }
+            cur = next
+        }
+        return cur
+    }
+
     fun darken(color: Int, f: Float = 0.35f): Int = Color.rgb(
         (Color.red(color) * f).toInt(), (Color.green(color) * f).toInt(), (Color.blue(color) * f).toInt())
 }

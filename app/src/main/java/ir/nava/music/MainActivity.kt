@@ -49,6 +49,11 @@ class MainActivity : Activity() {
     private lateinit var remaining: TextView
     private lateinit var npPlay: Glyph
     private lateinit var npLike: Glyph
+    private lateinit var npDislike: Glyph
+    private lateinit var npBg: ImageView
+    private lateinit var npBgNext: ImageView
+    private lateinit var npShade: View
+    private var npBgKey: String? = null
     private lateinit var npDownload: Glyph
     private val nav = mutableListOf<Pair<Glyph,TextView>>()
     private val adapter = Songs()
@@ -179,6 +184,41 @@ class MainActivity : Activity() {
     }
 
     private val update = Runnable { scan() }
+    // Tracks whose download was started here; on completion they become full taste.
+    private fun pendingDownload(t: Track) {
+        val prefs = getSharedPreferences("nava_pending_dl", MODE_PRIVATE)
+        val arr = try { JSONArray(prefs.getString("q", "[]")) } catch (e: Exception) { JSONArray() }
+        arr.put(JSONObject().put("title", t.title).put("artist", t.artist)
+            .put("genre", t.tags.genre).put("moods", JSONArray(t.tags.moods))
+            .put("styles", JSONArray(t.tags.styles)).put("key", t.key)
+            .put("at", System.currentTimeMillis()))
+        while (arr.length() > 20) arr.remove(0)
+        prefs.edit().putString("q", arr.toString()).apply()
+    }
+    private fun completePendingDownload() {
+        val prefs = getSharedPreferences("nava_pending_dl", MODE_PRIVATE)
+        val arr = try { JSONArray(prefs.getString("q", "[]")) } catch (e: Exception) { JSONArray() }
+        if (arr.length() == 0) return
+        val o = arr.optJSONObject(0) ?: return
+        arr.remove(0)
+        prefs.edit().putString("q", arr.toString()).apply()
+        if (System.currentTimeMillis() - o.optLong("at", 0L) > 2 * 3600_000L) return
+        fun list(k: String): List<String> {
+            val a = o.optJSONArray(k) ?: return emptyList()
+            return (0 until a.length()).map { a.optString(it) }
+        }
+        // Downloaded = full taste: strongest signal into the profile.
+        val t = Track(0, o.optString("title"), o.optString("artist"), "", 0, 0, 0, 0, "", true)
+        signals.recordDownload(t)
+        Telemetry.log("taste_download", JSONObject()
+            .put("genre", o.optString("genre")).put("moods", JSONArray(list("moods")))
+            .put("styles", JSONArray(list("styles")))
+            .put("artist", ArtistNames.primary(o.optString("artist")))
+            .put("weight", "strongest").put("downloadsTotal", signals.downloaded().size))
+        Telemetry.log("taste_snapshot", Telemetry.profileWithSources(recentProfile(tracks, signals), tracks, signals))
+        Telemetry.flush()
+    }
+    private fun showDownload(t: Track) { pendingDownload(t); SongSearch.show(this, io, t) }
     private val downloads = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L)
@@ -201,6 +241,8 @@ class MainActivity : Activity() {
                             .put("errorCategory", if (status == DownloadManager.STATUS_SUCCESSFUL) ""
                                 else "status_$status"))
                         Telemetry.flush()
+                        if (status == DownloadManager.STATUS_SUCCESSFUL)
+                            handler.post { if (!isDestroyed) completePendingDownload() }
                         if (status != DownloadManager.STATUS_SUCCESSFUL) return@use null
                         val uri = Uri.parse(c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)))
                         uri.path?.takeIf { uri.scheme == "file" && it.contains("/Download/Nava/") }
@@ -388,7 +430,7 @@ class MainActivity : Activity() {
                             .eachCount().entries.map { e -> e.key to e.value.toDouble() }
                             .sortedByDescending { e -> e.second }, 10)))
                     Library.lastStats?.let { Telemetry.log("local_scan", it) }
-                    Telemetry.log("taste_snapshot", Telemetry.profile(recentProfile(tracks, signals)))
+                    Telemetry.log("taste_snapshot", Telemetry.profileWithSources(recentProfile(tracks, signals), tracks, signals))
                     Telemetry.flush()
                     if (visible && it.isNotEmpty() && !catalog.asked) onlineOptions()
                     searchNext()
@@ -473,7 +515,8 @@ class MainActivity : Activity() {
                     }
                     suggestions = if (append) suggestions + next else next
                 }
-                val faNext = next.count { it.track.tags.genre.endsWith("فارسی") || it.track.tags.genre == "سنتی" }
+                val faNext = next.count { it.track.tags.genre.endsWith("فارسی") ||
+                    it.track.tags.genre == "سنتی" || KB.isPersianArtist(it.track.artist) }
                 Telemetry.log("explore_result", JSONObject()
                     .put("append", append).put("style", genre).put("count", next.size)
                     .put("persianPct", if (next.isEmpty()) 0 else Math.round(faNext * 1000.0 / next.size) / 10.0)
@@ -484,6 +527,13 @@ class MainActivity : Activity() {
                         .eachCount().entries.map { e -> e.key to e.value.toDouble() }
                         .sortedByDescending { e -> e.second }, 10))
                     .put("reasons", JSONArray(next.map { it.reason }.distinct().take(10)))
+                    .put("reasonCounts", Telemetry.shares(next.groupingBy { it.reason }.eachCount()
+                        .entries.map { it.key to it.value.toDouble() }.sortedByDescending { it.second }, 10))
+                    .put("tasteSources", Telemetry.shares(signals.sourceStats(tracks)
+                        .entries.map { it.key to it.value }, 10))
+                    .put("downloadsInTaste", signals.downloaded().size)
+                    .put("rejected", JSONObject(session.rejected as Map<*,*>))
+                    .put("rejectedTotal", session.rejected.values.sum())
                     .put("ended", ended))
                 Telemetry.flush()
                 exhausted = ended && next.isEmpty()
@@ -639,6 +689,18 @@ class MainActivity : Activity() {
         }
         main.put(bottom,-1)
         root.addView(main,-1,-1)
+        fun bgLayer() = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+        }
+        npBg = bgLayer(); npBgNext = bgLayer().apply { alpha = 0f }
+        npShade = View(this).apply {
+            visibility = View.GONE
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.argb(70, 8, 8, 14), Color.argb(120, 8, 8, 14),
+                    Color.argb(215, 10, 10, 16), Color.rgb(12, 12, 18)))
+        }
+        root.addView(npBg,-1,-1); root.addView(npBgNext,-1,-1); root.addView(npShade,-1,-1)
         nowPlaying = player()
         root.addView(nowPlaying,-1,-1)
         setContentView(root)
@@ -726,17 +788,35 @@ class MainActivity : Activity() {
         adapter.notifyDataSetChanged()
         if (reset && adapter.count > 0) list.setSelection(0)
     }
-    private fun heart(g: Glyph,t: Track) {
-        val liked = signals.isLiked(t.key)
-        g.set(if(liked) "liked" else "heart",if(liked) accent else muted,if(liked) "حذف از محبوب‌ها" else "افزودن به محبوب‌ها")
-        g.setOnClickListener {
-            signals.setLiked(t.key,!liked)
-            Telemetry.log(if (!liked) "like" else "unlike", Telemetry.track(t))
-            g.scaleX = 0.76f; g.scaleY = 0.76f
-            g.animate().scaleX(1f).scaleY(1f).setDuration(180).start()
-            render()
-            PlayerService.current?.let { heart(npLike,it) }
+    private fun ratingButtons(like: Glyph, dislike: Glyph, t: Track) {
+        val rating = signals.rating(t.key)
+        like.set(if (rating > 0) "liked" else "like", if (rating > 0) accent else muted,
+            if (rating > 0) "برداشتن لایک" else "لایک")
+        dislike.set(if (rating < 0) "disliked" else "dislike",
+            if (rating < 0) Color.rgb(255, 107, 107) else muted,
+            if (rating < 0) "برداشتن دیسلایک" else "دیسلایک")
+        fun press(g: Glyph, value: Int) {
+            g.setOnClickListener {
+                val now = if (signals.rating(t.key) == value) 0 else value
+                signals.setRating(t.key, now)
+                if (value < 0) signals.bumpArtistDislike(t.artist, if (now < 0) 1.0 else -1.0)
+                Telemetry.log(when (now) { 1 -> "like"; -1 -> "dislike"; else -> "unrate" },
+                    Telemetry.track(t))
+                Telemetry.flush()
+                g.scaleX = 0.72f; g.scaleY = 0.72f
+                g.animate().scaleX(1f).scaleY(1f).setDuration(200)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2.2f)).start()
+                if (now < 0 && t.isPreview) {
+                    suggestions = suggestions.filterNot { it.track.key == t.key }
+                }
+                render()
+                PlayerService.current?.let { cur ->
+                    val curTrack = tracks.firstOrNull { it.key == cur.key } ?: cur
+                    ratingButtons(npLike, npDislike, curTrack)
+                }
+            }
         }
+        press(like, 1); press(dislike, -1)
     }
     private inner class SongRow : LinearLayout(this@MainActivity) {
         val cover = art(13)
@@ -744,7 +824,8 @@ class MainActivity : Activity() {
         val artist = label("",13,muted)
         val time = label("",12,muted)
         val lookup = label("",10,muted)
-        val like = icon("heart","محبوب‌ها")
+        val like = icon("like","لایک",muted,20)
+        val dislike = icon("dislike","دیسلایک",muted,20)
         val download = icon("download","دانلود",accent)
         val close = icon("close","حذف پیشنهاد",muted,18)
         init {
@@ -752,7 +833,7 @@ class MainActivity : Activity() {
             setPadding(dp(8),dp(10),dp(18),dp(10))
             put(cover,56,56); space(12)
             put(row(true).apply { put(title,-1); space(3); put(artist,-1) },0,-2,1f)
-            space(6); put(row(true).apply { gravity = Gravity.CENTER; put(time); put(lookup) }); put(download,44,48); put(like,46,48); put(close,40,48)
+            space(6); put(row(true).apply { gravity = Gravity.CENTER; put(time); put(lookup) }); put(download,42,48); put(like,42,48); put(dislike,42,48); put(close,38,48)
         }
     }
     private inner class Songs : BaseAdapter() {
@@ -782,7 +863,7 @@ class MainActivity : Activity() {
             r.close.set(if (t.isPreview) "close" else "more",muted,
                 if (t.isPreview) "حذف پیشنهاد" else "گزینه‌های " + t.title)
             r.download.contentDescription = "دانلود " + t.title
-            r.download.setOnClickListener { SongSearch.show(this@MainActivity,io,t) }
+            r.download.setOnClickListener { showDownload(t) }
             r.close.setOnClickListener {
                 if (!t.isPreview) {
                     PopupMenu(this@MainActivity,r.close).apply {
@@ -796,7 +877,7 @@ class MainActivity : Activity() {
                 Telemetry.log("dismiss", Telemetry.track(t))
                 suggestions = suggestions.filterNot { it.track.key == t.key }; render()
             }
-            heart(r.like,t)
+            ratingButtons(r.like,r.dislike,t)
             loadArt(t,r.cover)
             return r
         }
@@ -880,14 +961,14 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             isClickable = true
             visibility = View.GONE
-            setBackgroundColor(bg)
+            setBackgroundColor(Color.TRANSPARENT)
             setPadding(dp(16),0,dp(16),dp(12))
         }
         val top = row()
         top.put(icon("down","بستن پخش‌کننده",Color.WHITE,24) { open(false) },48,48)
         top.put(label("در حال پخش",14,Color.WHITE,true).apply { gravity = Gravity.CENTER },0,-2,1f)
         npDownload = icon("download","دانلود",accent) {
-            PlayerService.current?.let { SongSearch.show(this,io,it) }
+            PlayerService.current?.let { showDownload(it) }
         }
         top.put(npDownload,48,48); sheet.put(top,-1,58)
         npArt = object: Sleeve(26) {
@@ -903,8 +984,9 @@ class MainActivity : Activity() {
         val info = row().apply { setPadding(dp(8),dp(8),dp(12),dp(4)) }
         npTitle = label("",23,Color.WHITE,true); npArtist = label("",14,muted)
         info.put(row(true).apply { put(npTitle,-1); space(4); put(npArtist,-1) },0,-2,1f)
-        npLike = icon("heart","محبوب‌ها",muted,28)
-        info.put(npLike,48,48); sheet.put(info,-1)
+        npLike = icon("like","لایک",muted,27)
+        npDislike = icon("dislike","دیسلایک",muted,27)
+        info.put(npLike,48,48); info.put(npDislike,48,48); sheet.put(info,-1)
         npSeek = SeekBar(this).apply {
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             max = 1000
@@ -979,11 +1061,20 @@ class MainActivity : Activity() {
         nowPlaying.animate().cancel()
         if (show) {
             refreshPlayerUi()
+            listOf(npBg, npBgNext, npShade).forEach { it.visibility = View.VISIBLE }
+            npBg.alpha = 1f; npShade.alpha = 1f
             nowPlaying.visibility = View.VISIBLE
             nowPlaying.translationY = nowPlaying.height.coerceAtLeast(dp(240)).toFloat()
             nowPlaying.animate().translationY(0f).setDuration(250).start()
-        } else nowPlaying.animate().translationY(nowPlaying.height.toFloat()).setDuration(210)
-            .withEndAction { nowPlaying.visibility = View.GONE }.start()
+        } else {
+            listOf(npBg, npShade).forEach {
+                it.animate().alpha(0f).setDuration(210)
+                    .withEndAction { it.visibility = View.GONE; it.alpha = 1f }.start()
+            }
+            npBgNext.visibility = View.GONE; npBgNext.alpha = 0f
+            nowPlaying.animate().translationY(nowPlaying.height.toFloat()).setDuration(210)
+                .withEndAction { nowPlaying.visibility = View.GONE }.start()
+        }
     }
     override fun onBackPressed() {
         if (nowPlaying.visibility == View.VISIBLE) open(false) else super.onBackPressed()
@@ -1000,7 +1091,7 @@ class MainActivity : Activity() {
         listOf(miniPlay,npPlay).forEach {
             if(PlayerService.playing) it.set("pause",it.ink,"مکث") else it.set("play",it.ink,"پخش")
         }
-        heart(npLike,t)
+        ratingButtons(npLike,npDislike,t)
         enterCover(t)
         loadArt(t,miniArt); loadArt(t,npArt,false)
         paintNpBackground(t,artCache[t.key])
@@ -1009,9 +1100,26 @@ class MainActivity : Activity() {
     private val artCache = android.util.LruCache<String,Bitmap>(32)
     private val missing = mutableSetOf<String>()
     private fun paintNpBackground(t: Track, bmp: Bitmap?) {
-        val base = Cover.dominant(bmp) ?: Cover.paletteFor("${t.artist}|${t.title}|300")[0]
-        nowPlaying.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Cover.darken(base, 0.42f), Cover.darken(base, 0.22f), bg))
+        if (npBgKey == t.key && bmp == null) return
+        val source = bmp ?: Cover.placeholder(t.title, t.artist)
+        io.execute {
+            val blurred = Cover.blurred(source)
+            handler.post {
+                if (isDestroyed || PlayerService.current?.key != t.key) return@post
+                if (npBgKey == null || nowPlaying.visibility != View.VISIBLE) {
+                    npBg.setImageBitmap(blurred); npBg.alpha = 1f
+                } else if (npBgKey != t.key) {
+                    npBgNext.setImageBitmap(blurred)
+                    npBgNext.visibility = View.VISIBLE
+                    npBgNext.alpha = 0f
+                    npBgNext.animate().alpha(1f).setDuration(450).withEndAction {
+                        npBg.setImageBitmap(blurred); npBgNext.alpha = 0f
+                        npBgNext.visibility = View.GONE
+                    }.start()
+                } else npBg.setImageBitmap(blurred)
+                npBgKey = t.key
+            }
+        }
     }
 
     private fun loadArt(t: Track, iv: ImageView, animate: Boolean = true) {
