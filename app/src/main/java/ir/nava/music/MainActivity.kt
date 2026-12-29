@@ -1198,7 +1198,8 @@ class MainActivity : Activity() {
         exploreBox.put(artistShelf, -1)
     }
     private fun refreshArtistShelf(profile: Profile?) {
-        val played = tracks.filter { signals.lastPlayed(it) > 0 }
+        val played = (tracks + suggestions.map { it.track } + listOfNotNull(PlayerService.current))
+            .distinctBy { it.key }.filter { signals.lastPlayed(it) > 0 }
             .sortedByDescending { signals.lastPlayed(it) }.take(30).map { it.artist }
         val artists = ArtistShelf.recommend(played,
             profile?.artists?.map { it.first }.orEmpty(), suggestions.map { it.track.artist })
@@ -1358,12 +1359,13 @@ class MainActivity : Activity() {
         }
         column.put(artistList, -1, 0, 1f)
         fun refreshRows() {
-            val seen = mutableSetOf<String>()
             fun titleKey(t: Track) = ArtistNames.canonTitle(t.title)
-            songs = (local.map { ArtistSong(it, true, "در کتابخانهٔ گوشی") } +
-                cached.map { ArtistSong(it, false, "پیشنهاد اکسپلور · اطلاعات") } +
-                remote.map { ArtistSong(it, false, "کاتالوگ اپل · اطلاعات") })
-                .filter { titleKey(it.track).isNotBlank() && seen.add(titleKey(it.track)) }
+            val seen = local.map(::titleKey).toMutableSet()
+            // Keep every local recording; only dedupe metadata from catalogs.
+            songs = local.map { ArtistSong(it, true, "در کتابخانهٔ گوشی") } +
+                (cached.map { ArtistSong(it, false, "پیشنهاد اکسپلور · اطلاعات") } +
+                    remote.map { ArtistSong(it, false, "کاتالوگ اپل · اطلاعات") })
+                    .filter { titleKey(it.track).isNotBlank() && seen.add(titleKey(it.track)) }
             rows.notifyDataSetChanged()
             description.text = if (songs.isEmpty()) "هنوز اثری در کتابخانه یا پیشنهادهای فعلی نیست."
                 else "${faNum(songs.count { it.local })} آهنگ روی گوشی · ${faNum(songs.count { !it.local })} عنوان کاتالوگ"
