@@ -55,7 +55,49 @@ class MainActivity : Activity() {
     private var rescan = false
     private var observing = false
     private var seeking = false
-    @Volatile private var generation = 0
+    private val catalog by lazy { GenreSearch(applicationContext) }
+    private var originals = emptyList<Track>()
+    private var visible = false
+    private var busy = false
+    private var nextSearch = 0L
+    private val step = Runnable { searchNext() }
+
+    private fun onlineOptions() {
+        AlertDialog.Builder(this).setTitle("تشخیص آنلاین سبک")
+            .setMessage("برای پیدا کردن سبک، نام پاک‌سازی‌شدهٔ آهنگ‌ها به‌تدریج در Apple iTunes جست‌وجو می‌شود. فایل صوتی و مسیر آن ارسال نمی‌شود. از دکمهٔ «سبک آنلاین» می‌توانی جست‌وجو را متوقف کنی.")
+            .setPositiveButton("فعال کن") { _,_ -> catalog.enabled = true; render(); searchNext() }
+            .setNegativeButton("غیرفعال") { _,_ -> catalog.enabled = false; handler.removeCallbacks(step); render() }
+            .setOnCancelListener { if (!catalog.asked) catalog.enabled = false }.show()
+    }
+
+    private fun searchNext() {
+        handler.removeCallbacks(step)
+        if (!visible || busy || !catalog.enabled || !hasAudio()) return
+        val wait = nextSearch - SystemClock.elapsedRealtime()
+        if (wait > 0) { handler.postDelayed(step,wait); return }
+        val song = originals.firstOrNull { it.key == PlayerService.current?.key && catalog.pending(it) }
+            ?: originals.firstOrNull(catalog::pending) ?: return
+        busy = true
+        io.execute {
+            val delay = catalog.lookup(song)
+            handler.post {
+                busy = false
+                if (isDestroyed) return@post
+                nextSearch = SystemClock.elapsedRealtime() + delay
+                val i = originals.indexOf(song)
+                if (i >= 0) {
+                    val updated = catalog.cached(song)
+                    if (updated != tracks[i]) {
+                        tracks = tracks.toMutableList().apply { set(i,updated) }
+                        if (tab == 0) render()
+                        if (PlayerService.current?.key == updated.key) refreshPlayerUi()
+                    }
+                }
+                searchNext()
+            }
+        }
+    }
+
     private val update = Runnable { scan() }
     private val downloads = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -111,16 +153,19 @@ class MainActivity : Activity() {
     }
     override fun onResume() {
         super.onResume()
+        visible = true
         refreshPlayerUi()
         handler.post(tick)
         if (hasAudio()) watch()
     }
     override fun onPause() {
         handler.removeCallbacks(tick)
+        visible = false
+        handler.removeCallbacks(step)
         super.onPause()
     }
     override fun onDestroy() {
-        generation++
+        visible = false
         PlayerService.listener = null
         unregisterReceiver(downloads)
         if (observing) contentResolver.unregisterContentObserver(observer)
@@ -160,7 +205,6 @@ class MainActivity : Activity() {
         if (!hasAudio()) { requestAudioPermission(); return }
         if (scanning) { rescan = true; return }
         scanning = true
-        val token = ++generation
         if (reset) { likedOnly = false; filter = "" }
         status()
         io.execute {
@@ -168,15 +212,14 @@ class MainActivity : Activity() {
             handler.post {
                 if (isDestroyed) return@post
                 scanning = false
-                result.onSuccess { tracks = it }.onFailure { toast("خواندن آهنگ‌ها ممکن نشد") }
+                result.onSuccess {
+                    originals = it
+                    tracks = it.map(catalog::cached)
+                    if (visible && it.isNotEmpty() && !catalog.asked) onlineOptions()
+                    searchNext()
+                }.onFailure { toast("خواندن آهنگ‌ها ممکن نشد") }
                 if (tab == 0) render(reset)
                 if (rescan) { rescan = false; scan() }
-            }
-            result.getOrNull()?.let { files ->
-                val tagged = Library.enrich(this,files) { token == generation }
-                if (token == generation && tagged != files) handler.post {
-                    if (token == generation) { tracks = tagged; if (tab == 0) render() }
-                }
             }
         }
     }
@@ -184,7 +227,7 @@ class MainActivity : Activity() {
         if (fetching) return
         fetching = true
         status()
-        val snapshot = tracks
+        val snapshot = if (catalog.enabled) tracks else emptyList()
         io.execute {
             val items = runCatching { Explore.fetch(buildProfile(snapshot,signals),snapshot,signals) }.getOrDefault(emptyList())
             handler.post {
@@ -283,6 +326,7 @@ class MainActivity : Activity() {
             divider = null; isVerticalScrollBarEnabled = false
             adapter = this@MainActivity.adapter
             setOnItemClickListener { _,_,index,_ ->
+                if (index !in this@MainActivity.adapter.items.indices) return@setOnItemClickListener
                 PlayerService.queue = this@MainActivity.adapter.items
                 startService(Intent(context,PlayerService::class.java).setAction("play_at").putExtra("i",index))
                 open(true)
@@ -311,7 +355,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 put(g,32,44); space(4); put(title)
                 setOnClickListener {
-                    if (tab == index) list.smoothScrollToPosition(0)
+                    if (tab == index) { if (adapter.count > 0) list.smoothScrollToPosition(0) }
                     else { tab = index; render(true) }
                     if (index == 1 && suggestions.isEmpty()) explore()
                 }
@@ -359,6 +403,7 @@ class MainActivity : Activity() {
         if (tab == 0) {
             chip("همه",!likedOnly && filter.isEmpty()) { filter = ""; likedOnly = false; render(true) }
             chip("محبوب‌ها",likedOnly) { likedOnly = true; filter = ""; render(true) }
+            chip("سبک آنلاین",catalog.enabled) { onlineOptions() }
             genres.forEach { genre ->
                 chip(genre,genre == filter) { filter = genre; likedOnly = false; render(true) }
             }
@@ -368,7 +413,7 @@ class MainActivity : Activity() {
         }
         status()
         adapter.notifyDataSetChanged()
-        if (reset) list.setSelection(0)
+        if (reset && adapter.count > 0) list.setSelection(0)
     }
     private fun heart(g: Glyph,t: Track) {
         val liked = signals.isLiked(t.key)
@@ -400,11 +445,11 @@ class MainActivity : Activity() {
     private inner class Songs : BaseAdapter() {
         var items = emptyList<Track>()
         override fun getCount() = items.size
-        override fun getItem(i:Int) = items[i]
-        override fun getItemId(i:Int) = items[i].id
+        override fun getItem(i:Int) = items.getOrNull(i)
+        override fun getItemId(i:Int) = items.getOrNull(i)?.id ?: AdapterView.INVALID_ROW_ID
         override fun getView(i:Int,old:View?,parent:ViewGroup):View {
             val r = old as? SongRow ?: SongRow()
-            val t = items[i]
+            val t = items.getOrNull(i) ?: return View(this@MainActivity)
             val active = t.key == PlayerService.current?.key
             r.title.text = t.title
             r.title.setTextColor(if(active) accent else Color.WHITE)
@@ -424,6 +469,41 @@ class MainActivity : Activity() {
         }
     }
     private fun send(action: String) = startService(Intent(this,PlayerService::class.java).setAction(action))
+    private var direction = 0
+    private var shownKey: String? = null
+    private fun settleCover() {
+        npArt.animate().cancel()
+        npArt.animate().translationX(0f).translationY(0f).alpha(1f)
+            .setDuration(240).setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+    }
+    private fun slide(action: String, axis: Int) {
+        direction = axis
+        npArt.animate().cancel()
+        val distance = npArt.width.toFloat()
+        npArt.animate().translationX(if (axis == 2) 0f else axis*distance)
+            .translationY(if (axis == 2) -distance else 0f).alpha(0f).setDuration(145)
+            .withEndAction {
+                send(action)
+                handler.postDelayed({ if (direction == axis) { direction = 0; settleCover() } },650)
+            }.start()
+    }
+    private fun enterCover(t: Track) {
+        if (shownKey != null && nowPlaying.visibility == View.VISIBLE && (shownKey != t.key || direction != 0)) {
+            val axis = if (direction == 0) -1 else direction
+            npArt.animate().cancel()
+            npArt.translationX = if (axis == 2) 0f else -axis*npArt.width.toFloat()
+            npArt.translationY = if (axis == 2) npArt.height.toFloat() else 0f
+            npArt.alpha = 0.3f
+            settleCover()
+            listOf(npTitle,npArtist).forEach {
+                it.alpha = 0.1f
+                it.translationY = dp(12).toFloat()
+                it.animate().translationY(0f).alpha(1f).setDuration(250).start()
+            }
+        }
+        direction = 0
+        shownKey = t.key
+    }
     private fun player(): LinearLayout {
         val sheet = object: LinearLayout(this) {
             private var x0 = 0f
@@ -432,16 +512,33 @@ class MainActivity : Activity() {
             override fun dispatchTouchEvent(e: MotionEvent): Boolean {
                 if (e.actionMasked == MotionEvent.ACTION_DOWN) {
                     x0 = e.x; y0 = e.y
+                    direction = 0; npArt.animate().cancel()
                     val bounds = Rect()
                     skip = npSeek.getGlobalVisibleRect(bounds) && bounds.contains(e.rawX.toInt(),e.rawY.toInt())
                 }
                 val dx = e.x - x0; val dy = e.y - y0
+                if (!skip && e.actionMasked == MotionEvent.ACTION_MOVE) {
+                    val horizontal = abs(dx) > abs(dy)
+                    npArt.translationX = if (horizontal) dx else 0f
+                    npArt.translationY = if (!horizontal && dy < 0) dy else 0f
+                    translationY = if (!horizontal && dy > 0) dy * 0.7f else 0f
+                    npArt.alpha = 1f - (maxOf(abs(dx),abs(dy)) / width.coerceAtLeast(1)).coerceAtMost(0.65f)
+                }
                 if (!skip && e.actionMasked == MotionEvent.ACTION_UP && maxOf(abs(dx),abs(dy)) > dp(60)) {
                     val cancel = MotionEvent.obtain(e)
                     cancel.action = MotionEvent.ACTION_CANCEL; super.dispatchTouchEvent(cancel); cancel.recycle()
-                    if (abs(dx) > abs(dy)) send(if(dx < 0) "next" else "previous_track")
-                    else if (dy > 0) open(false) else send("next")
+                    if (dy > abs(dx)) { settleCover(); open(false) }
+                    else {
+                        translationY = 0f
+                        if (abs(dx) > abs(dy)) {
+                            if (dx < 0) slide("next",-1) else slide("previous_track",1)
+                        } else slide("next",2)
+                    }
                     return true
+                }
+                if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    settleCover()
+                    animate().translationY(0f).setDuration(160).start()
                 }
                 return super.dispatchTouchEvent(e)
             }
@@ -530,7 +627,8 @@ class MainActivity : Activity() {
         if (nowPlaying.visibility == View.VISIBLE) open(false) else super.onBackPressed()
     }
     private fun refreshPlayerUi() {
-        val t = PlayerService.current
+        val current = PlayerService.current
+        val t = current?.let { song -> tracks.firstOrNull { it.key == song.key } ?: song }
         miniBar.visibility = if(t == null) View.GONE else View.VISIBLE
         if (t == null) return
         miniTitle.text = t.title; npTitle.text = t.title
@@ -541,7 +639,8 @@ class MainActivity : Activity() {
             if(PlayerService.playing) it.set("pause",it.ink,"مکث") else it.set("play",it.ink,"پخش")
         }
         heart(npLike,t)
-        loadArt(t,miniArt); loadArt(t,npArt)
+        enterCover(t)
+        loadArt(t,miniArt); loadArt(t,npArt,false)
         paintNpBackground(t,artCache[t.key])
         adapter.notifyDataSetChanged()
     }

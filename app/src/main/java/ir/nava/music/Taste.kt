@@ -111,7 +111,7 @@ object KB {
                 else -> hint!!
             }
             hint != null -> hint
-            valid -> base?.genre ?: raw
+            valid -> base?.genre ?: "نامشخص"
             base != null -> base.genre
             else -> category(norm(title)) ?: "نامشخص"
         }
