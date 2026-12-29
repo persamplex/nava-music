@@ -1,6 +1,12 @@
 package ir.nava.music
 
 import java.net.URI
+import java.net.URL
+import java.net.HttpURLConnection
+import java.net.URLEncoder
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import org.json.JSONObject
 
 /** Artist names used by the shelf and artist page. All ranking is on-device. */
 internal object ArtistShelf {
@@ -45,11 +51,12 @@ internal object ArtistShelf {
             .mapNotNull { it.firstOrNull()?.uppercase() }.joinToString("").ifBlank { "♪" }
 }
 
-/** Only explicit artist pictures from existing Deezer response metadata.
- *  Never substitute an album cover, issue an artist query, or store audio. */
+/** Only explicit artist pictures from Deezer artist metadata.
+ * Never substitute an album cover or store audio. */
 internal object ArtistPortraits {
-    private val images = object : LinkedHashMap<String,String>(64, .75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,String>?) = size > 256
+    private data class Portrait(val thumb: String, val large: String)
+    private val images = object : LinkedHashMap<String,Portrait>(64, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Portrait>?) = size > 256
     }
     private val artistPath = Regex("""^/images/artist/[0-9a-fA-F]{32}/[^/]+\.(?:jpe?g|png|webp)$""", RegexOption.IGNORE_CASE)
 
@@ -65,8 +72,57 @@ internal object ArtistPortraits {
         // A portrait belongs to one identified artist, not a compilation or collaboration.
         val artist = ArtistShelf.names(name).singleOrNull() ?: return
         val picture = urls.firstOrNull(::validImageUrl) ?: return
-        images[ArtistNames.primary(artist)] = picture
+        // Current provider supplies medium/small/big in that order.
+        // The page can use the existing big image without requesting another artist lookup.
+        val large = urls.getOrNull(2)?.takeIf(::validImageUrl) ?: picture
+        images[ArtistNames.primary(artist)] = Portrait(picture,large)
     }
 
-    @Synchronized fun picture(name: String): String? = images[ArtistNames.primary(name)]
+    // Only exact, unambiguous identity matches from the artist-only endpoint.
+    internal fun selectPicture(body: String,name: String): List<String> {
+        val key = ArtistNames.primary(name)
+        if (key.isBlank() || ArtistShelf.names(name).size != 1) return emptyList()
+        val data = JSONObject(body).getJSONArray("data")
+        val matches = (0 until data.length()).mapNotNull { data.optJSONObject(it) }
+            .filter { row -> row.optLong("id") > 0 &&
+                ArtistShelf.names(row.optString("name")).singleOrNull()?.let(ArtistNames::primary) == key }
+            .distinctBy { it.optLong("id") }
+        val selected = matches.singleOrNull() ?: return emptyList()
+        return listOf("picture_medium","picture_small","picture_big").map { selected.optString(it) }
+    }
+
+    private val checked = object : LinkedHashMap<String,Long>(32,.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Long>?) = size > 64
+    }
+    fun lookup(name: String) {
+        if (picture(name) != null) return
+        val key = ArtistNames.primary(name)
+        if (key.isBlank() || ArtistShelf.names(name).size != 1) return
+        synchronized(checked) {
+            if (System.currentTimeMillis() - (checked[key] ?: 0) < 5 * 60_000L) return
+            checked[key] = System.currentTimeMillis()
+        }
+        val url = URL("https://api.deezer.com/search/artist?limit=8&q=" + URLEncoder.encode(name,"UTF-8"))
+        val conn = url.openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = 4000; conn.readTimeout = 5000
+        conn.setRequestProperty("User-Agent","Nava/3.20")
+        conn.setRequestProperty("Accept","application/json")
+        val body = try {
+            if (conn.responseCode != 200) throw IOException("Artist metadata unavailable")
+            conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream(); val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf); if (n < 0) break
+                    if (out.size() + n > 524288) throw IOException("Artist metadata too large")
+                    out.write(buf,0,n)
+                }
+                out.toString("UTF-8")
+            }
+        } finally { conn.disconnect() }
+        remember(name,selectPicture(body,name))
+    }
+
+    @Synchronized fun picture(name: String, large: Boolean = false): String? =
+        images[ArtistNames.primary(name)]?.let { if (large) it.large else it.thumb }
 }

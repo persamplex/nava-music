@@ -164,6 +164,12 @@ object KB {
         return Tags(genre, moods, if (base != null && (genre == base.genre || genre.endsWith("فارسی") == base.genre.endsWith("فارسی"))) base.styles else emptyList())
     }
 
+    fun browseGenres(): List<String> = (genreWords.keys + artists.values.map { it.genre })
+        .flatMap { if (it in listOf("رپ", "پاپ", "راک")) listOf("$it فارسی", "$it خارجی") else listOf(it) }
+        .distinct().filter { it != "نامشخص" }
+    fun browseMoods(): List<String> = (moodWords.keys + artists.values.flatMap { it.moods }).distinct()
+    fun browseStyles(): List<String> = artists.values.flatMap { it.styles }.distinct()
+
     fun similarArtists(genre: String): List<String> = when (genre) {
         "رپ فارسی" -> listOf("Amin Tijay", "Hiphopologist", "Ho3ein", "Yas", "Reza Pishro", "Gdaal", "Sorena", "Shayea", "Tataloo", "Bahram", "Neemski", "Poori", "Vinak", "Hamid Sefat")
         "پاپ فارسی" -> listOf("Mohsen Chavoshi", "Mohsen Yeganeh", "Aron Afshar", "Shadmehr Aghili", "Alireza Talischi")

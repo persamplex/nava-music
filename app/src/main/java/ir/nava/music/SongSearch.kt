@@ -98,8 +98,7 @@ internal object SongSearch {
             Toast.makeText(activity, "عنوان آهنگ برای جست‌وجو معتبر نیست", Toast.LENGTH_SHORT).show()
             return
         }
-        val loading = NavaDialog(activity,"جست‌وجو",track.title,
-            "در حال پیدا کردن لینک دانلود…",showProgress = true,negative = "لغو").show()
+        val loading = NavaLoadingDialog(activity).show()
         val cancelled = java.util.concurrent.atomic.AtomicBoolean()
         loading.setOnDismissListener { cancelled.set(true) }
         val searchStarted = System.currentTimeMillis()
@@ -112,9 +111,6 @@ internal object SongSearch {
                 while (response.retry && attempt < queries.lastIndex) {
                     if (cancelled.get()) return@execute
                     val next = queries[++attempt]
-                    activity.runOnUiThread {
-                        if (loading.isShowing) loading.setMessage("جست‌وجو با عنوان «$next»…")
-                    }
                     response = verified(track,search(next))
                 }
                 response
