@@ -9,7 +9,7 @@ internal object ArtistNames {
         .replace('ي','ی').replace('ك','ک').replace('آ','ا'),"")
     private val aliases = listOf(
         "Amin Tijay|امین تیجی|امین تی جی", "Neemski|نمسکی|نیمسکی",
-        "Hiphopologist|هیپاپولوژیست|هیپ هاپولوژیست|هیپهاپولوژیست", "Big Shaggy|بیگ شگی",
+        "Hiphopologist|هیپاپولوژیست|هیپ هاپولوژیست|هیپهاپولوژیست", "Big Shaggy|بیگ شگی|bigshaggy", "Koorosh|کوروش|Koorosh Vantons|کوروش وانتونز", "Gdaal|جی دال|جی‌دال", "Hoomaan|هومان",
         "Omid Roz|امید رز", "Amir Moadab|امیر مودب|امیر مؤدب",
         "Ho3ein|Hossein Eblis|حصین|حصین ابلیس", "Yas|یاس", "Reza Pishro|رضا پیشرو|پیشرو",
         "Shayea|شایع", "Hichkas|هیچکس", "Sorena|Ali Sorena|علی سورنا|سورنا",

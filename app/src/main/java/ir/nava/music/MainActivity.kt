@@ -36,15 +36,22 @@ class MainActivity : Activity() {
     private lateinit var heading: TextView
     private lateinit var filters: LinearLayout
     private lateinit var exploreBox: LinearLayout
-    private lateinit var searchInput: EditText
+    private lateinit var skeletonBox: LinearLayout
+    private lateinit var skeletonWave: WaveformView
+    private lateinit var skeletonText: TextView
+    private val skeletonRows = mutableListOf<View>()
     private lateinit var playlistRow: LinearLayout
-    private lateinit var recentRow: LinearLayout
+    private lateinit var searchOverlay: LinearLayout
+    private lateinit var overlayInput: EditText
+    private lateinit var overlayStatus: TextView
+    private val searchAdapter = Songs()
+    private var searchResults = emptyList<Track>()
     private var activePhase = ""
     private var phaseTerms = emptyList<String>()
     private var searchMode = false
     private var searchVersion = 0
     private var playlistSignature = ""
-    private val searchDebounce = Runnable { doSearch(searchInput.text.toString().trim()) }
+    private val searchDebounce = Runnable { doSearch(overlayInput.text.toString().trim()) }
     private data class Phase(val name: String, val desc: String, val genre: String,
         val mood: String, val seeds: List<String>, val color: Int)
     private lateinit var miniBar: LinearLayout
@@ -430,6 +437,35 @@ class MainActivity : Activity() {
         if (checkSelfPermission(audioPerm()) == PackageManager.PERMISSION_GRANTED) watch()
         else tasteText.text = "دسترسی داده نشد؛ از تنظیمات گوشی به نوا دسترسی آهنگ‌ها را بده"
     }
+    /** A song the user downloaded/liked/played from explore must be
+        recognised in the local library with that known metadata,
+        even if its filename says nothing (e.g. Hunt -> Big Shaggy). */
+    private fun enrichKnown(local: List<Track>): List<Track> {
+        val known = runCatching { signals.knownTracks() }.getOrDefault(emptyList())
+            .filter { it.title.isNotBlank() && it.artist.isNotBlank() }
+        if (known.isEmpty()) return local
+        fun norm(v: String) = ArtistNames.compact(
+            v.replace(Regex("(?i)\\b(feat|ft|featuring)\\b.*"), ""))
+        return local.map { t ->
+            if (t.artist != "نامشخص" && t.tags.genre != "نامشخص") return@map t
+            val titleN = norm(t.title); val artistN = norm(t.artist)
+            val hit = known.firstOrNull { k ->
+                val kt = norm(k.title); val ka = ArtistNames.primary(k.artist)
+                val titleMatch = kt.isNotBlank() && titleN.isNotBlank() &&
+                    (kt == titleN || (kt.length >= 3 && titleN.contains(kt)) ||
+                     (titleN.length >= 3 && kt.contains(titleN)))
+                val artistMatch = t.artist == "نامشخص" ||
+                    ArtistNames.primary(t.artist) == ka || artistN.contains(ka) ||
+                    titleN.contains(ka)
+                titleMatch && artistMatch
+            } ?: return@map t
+            t.copy(artist = hit.artist,
+                title = if (t.title == "نامشخص" || norm(t.title).contains(ArtistNames.primary(hit.artist)))
+                    hit.title else t.title,
+                catalogGenre = hit.genre.takeIf { it.isNotBlank() && it != "نامشخص" }
+                    ?: t.catalogGenre)
+        }
+    }
     private fun scan(reset: Boolean = false) {
         if (!hasAudio()) { requestAudioPermission(); return }
         if (scanning) { rescan = true; return }
@@ -441,7 +477,8 @@ class MainActivity : Activity() {
             handler.post {
                 if (isDestroyed) return@post
                 scanning = false
-                result.onSuccess {
+                result.onSuccess { raw ->
+                    val it = enrichKnown(raw)
                     originals = it
                     rebuildBatches()
                     tracks = it.map(catalog::cached)
@@ -615,43 +652,89 @@ class MainActivity : Activity() {
         Telemetry.log("phase_open", JSONObject().put("phase", phase.name)); Telemetry.flush()
         render(true); explore()
     }
-    private fun recentSearches(): List<String> =
-        getSharedPreferences("nava", MODE_PRIVATE).getString("recent_searches","")!!
-            .split("\n").filter { it.isNotBlank() }
-    private fun saveRecent(q: String) {
-        val next = (listOf(q) + recentSearches().filter { it != q }).take(8)
-        getSharedPreferences("nava", MODE_PRIVATE).edit()
-            .putString("recent_searches", next.joinToString("\n")).apply()
-    }
     private fun doSearch(q: String) {
         if (q.length < 2) return
         val version = ++searchVersion
-        searchMode = true; activePhase = ""; fetching = true; autoMore = false; status()
+        searchMode = true
+        overlayStatus.text = "در حال جست‌وجو…"
         io.execute {
-            val found = runCatching { Explore.search(q, 40) }.getOrDefault(emptyList())
+            val profile = runCatching { recentProfile(tracks, signals) }.getOrNull()
+            val genreScore = profile?.genres?.toMap() ?: emptyMap()
+            val moodScore = profile?.moods?.toMap() ?: emptyMap()
+            val styleScore = profile?.styles?.toMap() ?: emptyMap()
+            val artistScore = profile?.artists?.associate { ArtistNames.primary(it.first) to it.second } ?: emptyMap()
+            val needle = q.lowercase()
+            fun score(t: Track, index: Int): Double {
+                var v = -index * 0.35
+                val title = t.title.lowercase(); val artist = t.artist.lowercase()
+                if (title == needle) v += 90 else if (title.startsWith(needle)) v += 55
+                else if (title.contains(needle)) v += 38
+                if (artist == needle) v += 85 else if (artist.startsWith(needle)) v += 50
+                else if (artist.contains(needle)) v += 34
+                // taste-aware: what the user actually listens to ranks first
+                // (e.g. a Persian-rap listener sees Persian rap results on top)
+                v += (genreScore[t.tags.genre] ?: 0.0) * 70
+                v += t.tags.moods.sumOf { moodScore[it] ?: 0.0 } * 28
+                v += t.tags.styles.sumOf { styleScore[it] ?: 0.0 } * 16
+                v += (artistScore[ArtistNames.primary(t.artist)] ?: 0.0) * 90
+                if (t.tags.genre.endsWith("فارسی") || KB.isPersianArtist(t.artist)) v += 12
+                if (!t.isPreview) v += 25
+                return v
+            }
+            val local = tracks.filter {
+                it.title.lowercase().contains(needle) || it.artist.lowercase().contains(needle)
+            }
+            val found = runCatching { Explore.search(q, 50) }.getOrDefault(emptyList())
                 .filter { it.uri.startsWith("http") && !it.artworkUrl.isNullOrBlank() &&
                     it.title.lowercase() !in setOf("ahang jadid","آهنگ جدید","new song") }
+            val ranked = (local + found)
                 .distinctBy { ArtistNames.primary(it.artist) + "|" + it.title.lowercase() }
-                .sortedByDescending { it.tags.genre.endsWith("فارسی") || KB.isPersianArtist(it.artist) }
+                .withIndex().sortedByDescending { score(it.value, it.index) }
+                .map { it.value }.take(40)
             handler.post {
                 if (isDestroyed || version != searchVersion) return@post
-                fetching = false
-                suggestions = found.map { Suggestion(it, "جست‌وجو", 1.0) }
-                if (found.isNotEmpty()) saveRecent(q)
-                Telemetry.log("explore_search", JSONObject().put("count", found.size)
+                searchResults = ranked
+                searchAdapter.items = ranked
+                searchAdapter.notifyDataSetChanged()
+                overlayStatus.text = if (ranked.isEmpty()) "چیزی پیدا نشد" else "${ranked.size} نتیجه · بر اساس سلیقه‌ت چیده شده"
+                Telemetry.log("explore_search", JSONObject().put("count", ranked.size)
+                    .put("topGenre", ranked.firstOrNull()?.tags?.genre ?: "")
                     .put("sources", JSONObject(Explore.sourceStats as Map<*,*>))); Telemetry.flush()
-                render(true)
             }
         }
     }
-    private fun buildExploreBox() {
-        val card = row().apply {
-            background = box(panel, 18); setPadding(dp(14), dp(2), dp(14), dp(2))
+    private fun openSearch() {
+        searchOverlay.visibility = View.VISIBLE
+        searchOverlay.alpha = 0f; searchOverlay.translationY = dp(24).toFloat()
+        searchOverlay.animate().alpha(1f).translationY(0f).setDuration(220).start()
+        overlayInput.requestFocus()
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        handler.postDelayed({ imm.showSoftInput(overlayInput,
+            android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) }, 120)
+    }
+    private fun closeSearch() {
+        handler.removeCallbacks(searchDebounce); searchVersion++
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        imm.hideSoftInputFromWindow(overlayInput.windowToken, 0)
+        overlayInput.setText(""); searchResults = emptyList()
+        searchAdapter.items = emptyList(); searchAdapter.notifyDataSetChanged()
+        overlayStatus.text = ""
+        searchMode = false
+        searchOverlay.animate().alpha(0f).setDuration(160)
+            .withEndAction { searchOverlay.visibility = View.GONE; searchOverlay.alpha = 1f }.start()
+    }
+    private fun buildSearchOverlay(): LinearLayout {
+        val root = row(true).apply {
+            setBackgroundColor(Color.BLACK); visibility = View.GONE; isClickable = true
+            setPadding(dp(16), dp(10), dp(16), 0)
         }
-        card.put(icon("compass","جست‌وجو",muted,20), 30, 46)
-        searchInput = EditText(this).apply {
-            hint = "جست‌وجوی آهنگ یا خواننده…"; setHintTextColor(muted); setTextColor(Color.WHITE)
-            textSize = 15f; background = null; maxLines = 1
+        val bar = row().apply {
+            background = box(Color.rgb(24,24,32), 22); setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        bar.put(icon("close","بستن",muted,20) { closeSearch() }, 40, 50)
+        overlayInput = EditText(this).apply {
+            hint = "آهنگ یا خواننده…"; setHintTextColor(muted); setTextColor(Color.WHITE)
+            textSize = 17f; background = null; maxLines = 1
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             setOnEditorActionListener { _,_,_ -> handler.removeCallbacks(searchDebounce)
                 doSearch(text.toString().trim()); true }
@@ -661,57 +744,104 @@ class MainActivity : Activity() {
                 override fun afterTextChanged(e: android.text.Editable?) {
                     handler.removeCallbacks(searchDebounce)
                     val q = e.toString().trim()
-                    if (q.isEmpty() && searchMode) { searchMode = false; suggestions = emptyList(); explore() }
-                    else if (q.length >= 2) handler.postDelayed(searchDebounce, 600)
+                    if (q.length >= 2) handler.postDelayed(searchDebounce, 450)
+                    else { searchVersion++; searchResults = emptyList()
+                        searchAdapter.items = emptyList(); searchAdapter.notifyDataSetChanged()
+                        overlayStatus.text = "" }
                 }
             })
         }
-        card.put(searchInput, 0, 46, 1f)
-        card.put(icon("close","پاک کردن",muted,18) {
-            searchInput.setText(""); if (searchMode) { searchMode = false; suggestions = emptyList(); explore() }
-        }, 36, 46)
+        bar.put(overlayInput, 0, 50, 1f)
+        bar.put(icon("compass","جست‌وجو",accent,22) {
+            handler.removeCallbacks(searchDebounce); doSearch(overlayInput.text.toString().trim())
+        }, 44, 50)
+        root.put(bar, -1)
+        overlayStatus = label("", 12, muted).apply { setPadding(dp(6), dp(10), dp(6), dp(4)) }
+        root.put(overlayStatus, -1)
+        val results = ListView(this).apply {
+            divider = null; isVerticalScrollBarEnabled = false
+            adapter = searchAdapter
+            setOnItemClickListener { _,_,index,_ ->
+                val item = searchResults.getOrNull(index) ?: return@setOnItemClickListener
+                // search mode: play only this song, never auto-advance to next
+                signals.recordKnown(item)
+                PlayerService.queue = listOf(item)
+                startService(Intent(context,PlayerService::class.java)
+                    .setAction("play_at").putExtra("i",0))
+                open(true)
+            }
+        }
+        root.put(results, -1, 0, 1f)
+        return root
+    }
+    private fun buildExploreBox() {
+        val card = row().apply {
+            background = box(panel, 22); setPadding(dp(16), dp(4), dp(16), dp(4))
+            isClickable = true
+            setOnClickListener { openSearch() }
+        }
+        card.put(icon("compass","جست‌وجو",muted,20), 30, 48)
+        card.put(label("جست‌وجوی آهنگ یا خواننده…", 15, muted), 0, 48, 1f)
         exploreBox.put(FrameLayout(this).apply {
-            setPadding(dp(16), dp(2), dp(16), dp(6)); addView(card, -1, -2)
+            setPadding(dp(16), dp(4), dp(16), dp(8)); addView(card, -1, -2)
         }, -1)
-        recentRow = row().apply { setPadding(dp(16), 0, dp(16), 0) }
-        exploreBox.put(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false; addView(recentRow)
-        }, -1, 40)
-        playlistRow = row().apply { setPadding(dp(16), dp(2), dp(16), dp(8)) }
+        playlistRow = row().apply { setPadding(dp(16), dp(2), dp(16), dp(10)) }
         exploreBox.put(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(playlistRow)
-        }, -1, 104)
+        }, -1, 168)
     }
     private fun refreshExploreBox() {
         if (!::exploreBox.isInitialized) return
         exploreBox.visibility = if (tab == 1) View.VISIBLE else View.GONE
         if (tab != 1) return
-        val sig = activePhase + "|" + recentSearches().joinToString() + "|" + tracks.size
+        val sig = activePhase + "|" + tracks.size
         if (sig == playlistSignature) return
         playlistSignature = sig
-        recentRow.removeAllViews()
-        recentSearches().forEach { q ->
-            recentRow.put(label(q, 12, muted).apply {
-                setPadding(dp(12), 0, dp(12), 0); background = box(panel, 16)
-                setOnClickListener { searchInput.setText(q); searchInput.setSelection(q.length) }
-            }, -2, 32); recentRow.space(8)
-        }
         playlistRow.removeAllViews()
-        phases().forEach { phase ->
-            val card = row(true).apply {
+        phases().forEachIndexed { index, phase ->
+            val light = Color.rgb(
+                minOf(255, Color.red(phase.color) + 70),
+                minOf(255, Color.green(phase.color) + 55),
+                minOf(255, Color.blue(phase.color) + 55))
+            val card = FrameLayout(this).apply {
                 background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(phase.color, bg)).apply {
-                    cornerRadius = dp(18).toFloat()
-                    if (phase.name == activePhase) setStroke(dp(2), accent)
+                    intArrayOf(light, phase.color, Color.rgb(12,12,18))).apply {
+                    cornerRadius = dp(26).toFloat()
+                    setStroke(dp(if (phase.name == activePhase) 2 else 1),
+                        if (phase.name == activePhase) accent else Color.argb(70,255,255,255))
                 }
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                setOnClickListener { openPhase(phase) }
+                isClickable = true
+                setOnClickListener {
+                    animate().scaleX(0.96f).scaleY(0.96f).setDuration(90)
+                        .withEndAction { scaleX = 1f; scaleY = 1f; openPhase(phase) }.start()
+                }
             }
-            card.put(icon("wave","",accent,26), 34, 34)
-            card.put(label(phase.name, 16, Color.WHITE, true), -1)
-            card.put(label(phase.desc, 11, muted), -1)
-            card.put(label("پلی‌لیست بی‌نهایت ∞", 11, accent, true), -1)
-            playlistRow.put(card, 158, 96); playlistRow.space(10)
+            // big translucent wave watermark
+            card.addView(icon("wave","",Color.argb(90,255,255,255),86).apply {
+                translationX = -dp(18).toFloat(); translationY = dp(52).toFloat()
+            }, FrameLayout.LayoutParams(dp(110), dp(110), Gravity.BOTTOM or Gravity.START))
+            val body = row(true).apply { setPadding(dp(18), dp(16), dp(18), dp(14)) }
+            val top = row()
+            top.put(label("∞ بی‌نهایت", 11, Color.WHITE, true).apply {
+                setPadding(dp(10), dp(3), dp(10), dp(3))
+                background = box(Color.argb(70,0,0,0), 14)
+            }, -2, 24)
+            top.put(View(this), 0, 1, 1f)
+            top.put(icon("play","پخش",Color.WHITE,18), 34, 34)
+            body.put(top, -1)
+            body.put(View(this), -1, 0, 1f)
+            body.put(label(phase.name, 21, Color.WHITE, true), -1)
+            body.put(label(phase.desc, 12, Color.argb(220,255,255,255)).apply {
+                maxLines = 2
+            }, -1)
+            body.space(6)
+            body.put(label(phase.seeds.take(3).joinToString(" · "), 11,
+                Color.argb(190,255,255,255)), -1)
+            card.addView(body, FrameLayout.LayoutParams(-1, -1))
+            card.alpha = 0f; card.translationY = dp(18).toFloat()
+            card.animate().alpha(1f).translationY(0f).setStartDelay(index * 70L)
+                .setDuration(320).start()
+            playlistRow.put(card, 212, 152); playlistRow.space(12)
         }
     }
     private fun scheduleMore() {
@@ -786,6 +916,23 @@ class MainActivity : Activity() {
         exploreBox = row(true).apply { visibility = View.GONE }
         buildExploreBox()
         main.put(exploreBox,-1)
+        skeletonBox = row(true).apply {
+            visibility = View.GONE; setPadding(dp(20), dp(14), dp(20), dp(8))
+        }
+        skeletonText = label("در حال چیدن آهنگ‌ها بر اساس سلیقه‌ت…", 15, Color.WHITE, true)
+        skeletonBox.put(skeletonText, -1)
+        skeletonWave = WaveformView(this).apply { setTrack("skeleton"); setState(true, false) }
+        skeletonBox.put(skeletonWave, -1, 54)
+        repeat(5) {
+            val r = row().apply { setPadding(0, dp(8), 0, dp(8)) }
+            r.put(View(this).apply { background = box(panel, 14) }, 56, 56); r.space(12)
+            val lines = row(true)
+            lines.put(View(this).apply { background = box(panel, 8) }, 170, 16); lines.space(8)
+            lines.put(View(this).apply { background = box(Color.rgb(26,27,38), 8) }, 110, 13)
+            r.put(lines, 0, -2, 1f)
+            skeletonRows.add(r); skeletonBox.put(r, -1)
+        }
+        main.put(skeletonBox, -1)
         list = object : ListView(this) {
             private var origin = 0f
             private var pulling = false
@@ -830,6 +977,8 @@ class MainActivity : Activity() {
                 if (nowClick - lastItemClickAt < 400) return@setOnItemClickListener
                 lastItemClickAt = nowClick
                 if (index !in this@MainActivity.adapter.items.indices) return@setOnItemClickListener
+                this@MainActivity.adapter.items.getOrNull(index)
+                    ?.takeIf { it.isPreview }?.let { signals.recordKnown(it) }
                 PlayerService.queue = this@MainActivity.adapter.items
                 startService(Intent(context,PlayerService::class.java).setAction("play_at").putExtra("i",index))
                 open(true)
@@ -866,6 +1015,8 @@ class MainActivity : Activity() {
         }
         main.put(bottom,-1)
         root.addView(main,-1,-1)
+        searchOverlay = buildSearchOverlay()
+        root.addView(searchOverlay,-1,-1)
         fun bgLayer() = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
@@ -884,13 +1035,53 @@ class MainActivity : Activity() {
         root.setOnApplyWindowInsetsListener { _, insets ->
             val top = insets.systemWindowInsetTop; val bottom = insets.systemWindowInsetBottom
             main.setPadding(0, top, 0, bottom)
+            searchOverlay.setPadding(dp(16), top + dp(10), dp(16), bottom)
             nowPlaying.setPadding(dp(16), top, dp(16), bottom + dp(12))
             insets
         }
         root.requestApplyInsets()
         render()
     }
+    private fun refreshSkeleton() {
+        if (!::skeletonBox.isInitialized) return
+        val show = tab == 1 && fetching && suggestions.isEmpty()
+        if (show && skeletonBox.visibility != View.VISIBLE) {
+            skeletonText.text = if (activePhase.isNotEmpty())
+                "در حال ساختن پلی‌لیست «$activePhase»…" else "در حال چیدن آهنگ‌ها بر اساس سلیقه‌ت…"
+            skeletonBox.visibility = View.VISIBLE
+            skeletonBox.alpha = 0f; skeletonBox.translationY = dp(14).toFloat()
+            skeletonBox.animate().alpha(1f).translationY(0f).setDuration(260).start()
+            skeletonWave.setState(true, false)
+            skeletonRows.forEachIndexed { i, r ->
+                r.animate().cancel(); r.alpha = 0.35f
+                r.animate().alpha(0.9f).setStartDelay(i * 130L).setDuration(520)
+                    .withEndAction {
+                        if (skeletonBox.visibility == View.VISIBLE)
+                            r.animate().alpha(0.35f).setDuration(520).start()
+                    }.start()
+            }
+            // keep shimmering while fetching
+            handler.postDelayed({ if (skeletonBox.visibility == View.VISIBLE) refreshSkeletonPulse() }, 1100)
+        } else if (!show && skeletonBox.visibility == View.VISIBLE) {
+            skeletonWave.setState(false, false)
+            skeletonBox.animate().alpha(0f).setDuration(180)
+                .withEndAction { skeletonBox.visibility = View.GONE; skeletonBox.alpha = 1f }.start()
+            list.alpha = 0f; list.translationY = dp(12).toFloat()
+            list.animate().alpha(1f).translationY(0f).setDuration(300).start()
+        }
+        list.visibility = if (show) View.GONE else View.VISIBLE
+    }
+    private fun refreshSkeletonPulse() {
+        if (skeletonBox.visibility != View.VISIBLE) return
+        skeletonRows.forEachIndexed { i, r ->
+            r.animate().cancel()
+            r.animate().alpha(0.9f).setStartDelay(i * 130L).setDuration(520)
+                .withEndAction { r.animate().alpha(0.35f).setDuration(520).start() }.start()
+        }
+        handler.postDelayed({ refreshSkeletonPulse() }, 1150)
+    }
     private fun status() {
+        refreshSkeleton()
         tasteText.text = when {
             tab == 1 && fetching && loadingMore -> "در حال گرفتن آهنگ‌های بیشتر…"
             tab == 1 && exhausted -> "پیشنهاد تازه‌ای نمانده، دوباره تازه‌سازی کن"
@@ -958,14 +1149,6 @@ class MainActivity : Activity() {
             }
         } else {
             if (feedError) chip("تلاش دوباره",false) { explore(true) }
-            chip("برای من",exploreStyle.isEmpty()) { selectStyle("") }
-            val styles = tracks.groupingBy { it.tags.genre }.eachCount().entries
-                .sortedByDescending { it.value }.map { it.key }.filter { it != "نامشخص" }
-            (styles.ifEmpty { listOf("رپ فارسی","پاپ فارسی","سنتی","راک خارجی","الکترونیک") } +
-                listOfNotNull(exploreStyle.takeIf { it.isNotEmpty() })).distinct().forEach { style ->
-                chip(style,style == exploreStyle) { selectStyle(style) }
-            }
-            chip("تازه‌سازی",false) { explore() }
         }
         if (lastTab != tab || (tab == 0 && reset && filter.isEmpty())) {
             lastTab = tab
@@ -988,6 +1171,7 @@ class MainActivity : Activity() {
             g.setOnClickListener {
                 val now = if (signals.rating(t.key) == value) 0 else value
                 signals.setRating(t.key, now)
+                if (now > 0 && t.isPreview) signals.recordKnown(t)
                 // animated fill/unfill pop
                 g.animate().cancel(); g.scaleX = 0.6f; g.scaleY = 0.6f
                 g.animate().scaleX(1.25f).scaleY(1.25f).setDuration(140)
@@ -1276,7 +1460,11 @@ class MainActivity : Activity() {
         }
     }
     override fun onBackPressed() {
-        if (nowPlaying.visibility == View.VISIBLE) open(false) else super.onBackPressed()
+        when {
+            nowPlaying.visibility == View.VISIBLE -> open(false)
+            ::searchOverlay.isInitialized && searchOverlay.visibility == View.VISIBLE -> closeSearch()
+            else -> super.onBackPressed()
+        }
     }
     private fun refreshPlayerUi() {
         val current = PlayerService.current
@@ -1396,7 +1584,7 @@ class MainActivity : Activity() {
             if (bmp == null) coverMissing++
             if (coverLoads % 20 == 0) Telemetry.log("cover_load", JSONObject()
                 .put("loads", coverLoads).put("avgMs", coverMs / coverLoads)
-                .put("missing", coverMissing).put("cacheSize", artCache.size())
+                .put("missing", coverMissing).put("cacheKB", artCache.size())
                 .put("target", target))
             if (bmp == null) handler.post { missing.add(cacheKey) } else artCache.put(cacheKey, bmp)
             if (bmp != null) handler.post {

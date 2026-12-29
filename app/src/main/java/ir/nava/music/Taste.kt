@@ -21,9 +21,9 @@ data class Tags(val genre: String, val moods: List<String>, val styles: List<Str
 object KB {
     // artist aliases (latin + persian) -> genre, moods, styles
     private val map: Map<List<String>, Tags> = mapOf(
-        listOf("big shaggy","بیگ شگی","omidroz","omid roz","امید رز","amin tijay", "امین تیجی", "neemski", "نیمسکی") to Tags("رپ فارسی", listOf("غمگین/دپ", "عاشقانه"), listOf("ملودیک", "ترپ")),
+        listOf("big shaggy","bigshaggy","بیگ شگی","koorosh","کوروش","koorosh vantons","کوروش وانتونز","hoomaan","هومان","omidroz","omid roz","امید رز","amin tijay", "امین تیجی", "neemski", "نیمسکی") to Tags("رپ فارسی", listOf("غمگین/دپ", "عاشقانه"), listOf("ملودیک", "ترپ")),
         listOf("hiphopologist", "هیپ هاپولوژیست", "hip hopologist") to Tags("رپ فارسی", listOf("آرام", "غمگین/دپ"), listOf("ملودیک")),
-        listOf("ho3ein", "حصین", "gdaal", "جی دال", "yas", "یاس", "reza pishro", "پیشرو", "sorena", "سورنا", "bahram", "بهرام") to Tags("رپ فارسی", listOf("اعتراضی", "غمگین/دپ"), listOf("فلو تند", "اولداسکول")),
+        listOf("ho3ein", "حصین", "gdaal", "جی دال", "جی‌دال", "yas", "یاس", "reza pishro", "پیشرو", "sorena", "سورنا", "bahram", "بهرام") to Tags("رپ فارسی", listOf("اعتراضی", "غمگین/دپ"), listOf("فلو تند", "اولداسکول")),
         listOf("tataloo", "امیر تتلو", "amir tataloo") to Tags("رپ فارسی", listOf("عاشقانه", "غمگین/دپ"), listOf("ملودیک")),
         listOf("shayea", "شایع", "poori", "پوری", "vinak", "ویناک", "sijal", "سیجل", "sepehr khalse", "خلسه", "mehrad hidden", "مهراد هیدن", "saman wilson", "سامان ویلسون", "zakhmi", "زخمی", "naji", "ناجی", "amir khalvat", "خلوت", "hamid sefat", "حمید صفت", "fadaei", "فدایی", "hichkas", "هیچکس", "quf", "قاف", "erfan", "عرفان", "sasy", "ساسی") to Tags("رپ فارسی", listOf("گنگ", "انگیزشی"), listOf("ترپ", "فلو تند")),
         listOf("chavoshi", "محسن چاوشی", "yeganeh", "محسن یگانه", "aron afshar", "آرون افشار", "shadmehr", "شادمهر", "ebi", "ابی", "dariush", "داریوش", "googoosh", "گوگوش", "siavash ghomayshi", "سیاوش قمیشی", "alireza talischi", "علیرضا طلیسچی", "behnam bani", "بهنام بانی", "hamed homayoun", "حامد همایون", "mohammad alizadeh", "محمد علیزاده", "ehsan khajeh amiri", "احسان خواجه امیری", "reza sadeghi", "رضا صادقی", "morteza pashaei", "مرتضی پاشایی", "hamid hirad", "حمید هیراد", "sina derakhshandeh", "سینا درخشنده", "masoud sadeghloo", "مسعود صادقلو") to Tags("پاپ فارسی", listOf("عاشقانه", "غمگین/دپ"), listOf("ملودیک")),
@@ -203,7 +203,7 @@ class Signals(ctx: Context) {
 
     /** Downloaded songs are full taste: strongest signal, stored as taste entries. */
     data class Downloaded(val artist: String, val genre: String, val moods: List<String>,
-                          val styles: List<String>, val at: Long)
+                          val styles: List<String>, val at: Long, val title: String = "")
     fun recordDownload(t: Track) {
         val arr = data.optJSONArray("downloaded") ?: org.json.JSONArray().also { data.put("downloaded", it) }
         // replace same artist+title-ish entry instead of stacking duplicates
@@ -230,8 +230,40 @@ class Signals(ctx: Context) {
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             Downloaded(o.optString("artist"), o.optString("genre"), list(o, "moods"),
-                list(o, "styles"), o.optLong("at", 0L))
+                list(o, "styles"), o.optLong("at", 0L), o.optString("title"))
         }
+    }
+
+    /** Remember metadata of explore/search tracks the user engaged with,
+        so the same song downloaded to the phone is recognised locally. */
+    fun recordKnown(t: Track) {
+        if (t.title.isBlank() || t.artist.isBlank() || t.artist == "نامشخص") return
+        val arr = data.optJSONArray("known") ?: org.json.JSONArray().also { data.put("known", it) }
+        val canon = ArtistNames.primary(t.artist)
+        for (i in arr.length() - 1 downTo 0) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (ArtistNames.primary(o.optString("artist")) == canon &&
+                o.optString("title").equals(t.title, true)) arr.remove(i)
+        }
+        arr.put(JSONObject().put("artist", t.artist).put("title", t.title)
+            .put("genre", t.tags.genre).put("moods", org.json.JSONArray(t.tags.moods))
+            .put("styles", org.json.JSONArray(t.tags.styles)).put("at", System.currentTimeMillis()))
+        while (arr.length() > 300) arr.remove(0)
+        save()
+    }
+    fun knownTracks(): List<Downloaded> {
+        val out = downloaded().toMutableList()
+        val arr = data.optJSONArray("known") ?: return out
+        fun list(o: JSONObject, k: String): List<String> {
+            val a = o.optJSONArray(k) ?: return emptyList()
+            return (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
+        }
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(Downloaded(o.optString("artist"), o.optString("genre"), list(o, "moods"),
+                list(o, "styles"), o.optLong("at", 0L), o.optString("title")))
+        }
+        return out
     }
 
     /** Source breakdown for taste logs: how much each signal family contributes. */

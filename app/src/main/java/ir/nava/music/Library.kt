@@ -69,7 +69,7 @@ object Library {
         var unknownArtist = 0; var unknownGenre = 0; var coverPresent = 0
         val parseFail = mutableMapOf<String,Int>()
         val unknownPatterns = mutableMapOf<String,Int>()
-        val cache = context.getSharedPreferences("scan_cache_v2", Context.MODE_PRIVATE)
+        val cache = context.getSharedPreferences("scan_cache_v3", Context.MODE_PRIVATE)
         val cacheEdit = cache.edit()
         val uri = Audio.EXTERNAL_CONTENT_URI
         val cols = arrayOf(Audio._ID,Audio.DISPLAY_NAME,Audio.DURATION,Audio.DATE_ADDED,Audio.DATE_MODIFIED,Audio.ALBUM_ID,
