@@ -35,6 +35,18 @@ class MainActivity : Activity() {
     private lateinit var tasteText: TextView
     private lateinit var heading: TextView
     private lateinit var filters: LinearLayout
+    private lateinit var exploreBox: LinearLayout
+    private lateinit var searchInput: EditText
+    private lateinit var playlistRow: LinearLayout
+    private lateinit var recentRow: LinearLayout
+    private var activePhase = ""
+    private var phaseTerms = emptyList<String>()
+    private var searchMode = false
+    private var searchVersion = 0
+    private var playlistSignature = ""
+    private val searchDebounce = Runnable { doSearch(searchInput.text.toString().trim()) }
+    private data class Phase(val name: String, val desc: String, val genre: String,
+        val mood: String, val seeds: List<String>, val color: Int)
     private lateinit var miniBar: LinearLayout
     private lateinit var miniArt: ImageView
     private lateinit var miniPlay: Glyph
@@ -470,6 +482,7 @@ class MainActivity : Activity() {
     private var loadingMore = false
 
     private fun selectStyle(style: String) {
+        activePhase = ""; phaseTerms = emptyList(); searchMode = false
         if (style != exploreStyle) {
             recent = suggestions.take(60).map { it.track.key }.toSet()
             suggestions = emptyList()
@@ -499,7 +512,9 @@ class MainActivity : Activity() {
             if (version != feedVersion) return@execute
             val session = previous ?: run {
                 val profile = recentProfile(if (genre.isEmpty()) personal else personal.filter { it.tags.genre == genre },signals)
-                val terms = Explore.terms(profile,genre).sortedBy { ArtistNames.primary(it) in previousArtists }
+                val terms = (phaseTerms + Explore.terms(profile,genre))
+                    .distinctBy { ArtistNames.primary(it) }
+                    .sortedBy { ArtistNames.primary(it) in previousArtists }
                 Explore.Feed(genre,profile,terms)
             }
             val library = KnownSongs(known)
@@ -574,8 +589,133 @@ class MainActivity : Activity() {
             }
         }
     }
+    private fun phases(): List<Phase> {
+        val profile = runCatching { recentProfile(tracks, signals) }.getOrNull()
+        val moodScore = profile?.moods?.toMap() ?: emptyMap()
+        val genreScore = profile?.genres?.toMap() ?: emptyMap()
+        val all = listOf(
+            Phase("فاز دپ","غمگین و ملودیک، برای شب‌های سنگین","رپ فارسی","غمگین/دپ",
+                listOf("Hiphopologist","Big Shaggy","Sami Low","Gdaal","Ho3ein","Amir Moadab"), Color.rgb(72,52,110)),
+            Phase("رپ فارسی ملودیک","فلو نرم و ترپ ملودیک","رپ فارسی","ملودیک",
+                listOf("Tohi","Arta","Behzad Leito","Putak","Sepehr Khalse","Amin Tijay"), Color.rgb(150,62,52)),
+            Phase("عاشقانه","پاپ فارسی احساسی","پاپ فارسی","عاشقانه",
+                listOf("Reza Bahram","Mohsen Yeganeh","Ali Abdolmaleki","Majid Razavi","Saman Jalili"), Color.rgb(140,52,84)),
+            Phase("گنگ","رپ تند و اعتراضی","رپ فارسی","گنگ",
+                listOf("Yas","Poori","Gdaal","Fadaei","Hiphopologist","Reza Pishro"), Color.rgb(46,70,58)),
+            Phase("آرام شبانه","آروم، برای آخر شب","","آرام",
+                listOf("Sami Low","Big Shaggy","Reza Bahram","Homayoun Shajarian","Mohsen Chavoshi"), Color.rgb(38,58,96)),
+            Phase("کشف تازه","بر اساس سلیقه‌ت، چیزهای جدید","","",
+                (profile?.artists?.take(8)?.map { it.first } ?: listOf("Hiphopologist","Tohi")), Color.rgb(96,74,34))
+        )
+        return all.sortedByDescending { (moodScore[it.mood] ?: 0.0) + (genreScore[it.genre] ?: 0.0) }
+    }
+    private fun openPhase(phase: Phase) {
+        activePhase = phase.name; phaseTerms = phase.seeds; searchMode = false
+        exploreStyle = phase.genre; suggestions = emptyList(); feed = null
+        Telemetry.log("phase_open", JSONObject().put("phase", phase.name)); Telemetry.flush()
+        render(true); explore()
+    }
+    private fun recentSearches(): List<String> =
+        getSharedPreferences("nava", MODE_PRIVATE).getString("recent_searches","")!!
+            .split("\n").filter { it.isNotBlank() }
+    private fun saveRecent(q: String) {
+        val next = (listOf(q) + recentSearches().filter { it != q }).take(8)
+        getSharedPreferences("nava", MODE_PRIVATE).edit()
+            .putString("recent_searches", next.joinToString("\n")).apply()
+    }
+    private fun doSearch(q: String) {
+        if (q.length < 2) return
+        val version = ++searchVersion
+        searchMode = true; activePhase = ""; fetching = true; autoMore = false; status()
+        io.execute {
+            val found = runCatching { Explore.search(q, 40) }.getOrDefault(emptyList())
+                .filter { it.uri.startsWith("http") && !it.artworkUrl.isNullOrBlank() &&
+                    it.title.lowercase() !in setOf("ahang jadid","آهنگ جدید","new song") }
+                .distinctBy { ArtistNames.primary(it.artist) + "|" + it.title.lowercase() }
+                .sortedByDescending { it.tags.genre.endsWith("فارسی") || KB.isPersianArtist(it.artist) }
+            handler.post {
+                if (isDestroyed || version != searchVersion) return@post
+                fetching = false
+                suggestions = found.map { Suggestion(it, "جست‌وجو", 1.0) }
+                if (found.isNotEmpty()) saveRecent(q)
+                Telemetry.log("explore_search", JSONObject().put("count", found.size)
+                    .put("sources", JSONObject(Explore.sourceStats as Map<*,*>))); Telemetry.flush()
+                render(true)
+            }
+        }
+    }
+    private fun buildExploreBox() {
+        val card = row().apply {
+            background = box(panel, 18); setPadding(dp(14), dp(2), dp(14), dp(2))
+        }
+        card.put(icon("compass","جست‌وجو",muted,20), 30, 46)
+        searchInput = EditText(this).apply {
+            hint = "جست‌وجوی آهنگ یا خواننده…"; setHintTextColor(muted); setTextColor(Color.WHITE)
+            textSize = 15f; background = null; maxLines = 1
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _,_,_ -> handler.removeCallbacks(searchDebounce)
+                doSearch(text.toString().trim()); true }
+            addTextChangedListener(object: android.text.TextWatcher {
+                override fun beforeTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
+                override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
+                override fun afterTextChanged(e: android.text.Editable?) {
+                    handler.removeCallbacks(searchDebounce)
+                    val q = e.toString().trim()
+                    if (q.isEmpty() && searchMode) { searchMode = false; suggestions = emptyList(); explore() }
+                    else if (q.length >= 2) handler.postDelayed(searchDebounce, 600)
+                }
+            })
+        }
+        card.put(searchInput, 0, 46, 1f)
+        card.put(icon("close","پاک کردن",muted,18) {
+            searchInput.setText(""); if (searchMode) { searchMode = false; suggestions = emptyList(); explore() }
+        }, 36, 46)
+        exploreBox.put(FrameLayout(this).apply {
+            setPadding(dp(16), dp(2), dp(16), dp(6)); addView(card, -1, -2)
+        }, -1)
+        recentRow = row().apply { setPadding(dp(16), 0, dp(16), 0) }
+        exploreBox.put(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; addView(recentRow)
+        }, -1, 40)
+        playlistRow = row().apply { setPadding(dp(16), dp(2), dp(16), dp(8)) }
+        exploreBox.put(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; addView(playlistRow)
+        }, -1, 104)
+    }
+    private fun refreshExploreBox() {
+        if (!::exploreBox.isInitialized) return
+        exploreBox.visibility = if (tab == 1) View.VISIBLE else View.GONE
+        if (tab != 1) return
+        val sig = activePhase + "|" + recentSearches().joinToString() + "|" + tracks.size
+        if (sig == playlistSignature) return
+        playlistSignature = sig
+        recentRow.removeAllViews()
+        recentSearches().forEach { q ->
+            recentRow.put(label(q, 12, muted).apply {
+                setPadding(dp(12), 0, dp(12), 0); background = box(panel, 16)
+                setOnClickListener { searchInput.setText(q); searchInput.setSelection(q.length) }
+            }, -2, 32); recentRow.space(8)
+        }
+        playlistRow.removeAllViews()
+        phases().forEach { phase ->
+            val card = row(true).apply {
+                background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(phase.color, bg)).apply {
+                    cornerRadius = dp(18).toFloat()
+                    if (phase.name == activePhase) setStroke(dp(2), accent)
+                }
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                setOnClickListener { openPhase(phase) }
+            }
+            card.put(icon("wave","",accent,26), 34, 34)
+            card.put(label(phase.name, 16, Color.WHITE, true), -1)
+            card.put(label(phase.desc, 11, muted), -1)
+            card.put(label("پلی‌لیست بی‌نهایت ∞", 11, accent, true), -1)
+            playlistRow.put(card, 158, 96); playlistRow.space(10)
+        }
+    }
     private fun scheduleMore() {
-        if (tab != 1 || fetching || !autoMore) return
+        if (tab != 1 || fetching || !autoMore || searchMode) return
         handler.removeCallbacks(more)
         handler.post(more)
     }
@@ -643,6 +783,9 @@ class MainActivity : Activity() {
         main.put(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(filters)
         },-1,52)
+        exploreBox = row(true).apply { visibility = View.GONE }
+        buildExploreBox()
+        main.put(exploreBox,-1)
         list = object : ListView(this) {
             private var origin = 0f
             private var pulling = false
@@ -754,6 +897,8 @@ class MainActivity : Activity() {
             tab == 1 && feedError -> "برای ادامه روی «تلاش دوباره» بزن"
             tab == 1 && fetching -> "در حال یافتن پیشنهادهای تازه…"
             tab == 1 && suggestions.isEmpty() -> "برای تلاش دوباره پایین بکش"
+            tab == 1 && searchMode -> "نتیجه جست‌وجو"
+            tab == 1 && activePhase.isNotEmpty() -> "پلی‌لیست بی‌نهایت «$activePhase»"
             tab == 1 -> exploreStyle.ifBlank { "بر اساس پخش‌ها و آهنگ‌های اخیر" }
             scanning -> "در حال بررسی آهنگ‌ها…"
             !hasAudio() && tracks.isEmpty() -> "برای دسترسی به آهنگ‌ها پایین بکش"
@@ -827,6 +972,7 @@ class MainActivity : Activity() {
             val scroller = filters.parent as HorizontalScrollView
             scroller.post { scroller.scrollTo(filters.width,0) }
         }
+        refreshExploreBox()
         status()
         adapter.notifyDataSetChanged()
         if (reset && adapter.count > 0) list.setSelection(0)
@@ -1071,7 +1217,10 @@ class MainActivity : Activity() {
         }
         mode("shuffle","پخش تصادفی",PlayerService.shuffle) { PlayerService.shuffle = it }
         controls.put(icon("prev","قبلی",Color.WHITE,31) { send("previous_track") },0,56,1.3f)
-        npPlay = icon("play","پخش",bg,34) { send("toggle") }.apply { background = box(accent,40) }
+        npPlay = icon("play","پخش",bg,34) { send("toggle") }.apply {
+            background = box(accent,40)
+            foreground = RippleDrawable(android.content.res.ColorStateList.valueOf(0x44ffffff), null, box(Color.WHITE,40))
+        }
         controls.put(npPlay,74,74)
         controls.put(icon("next","بعدی",Color.WHITE,31) { send("next") },0,56,1.3f)
         mode("repeat","تکرار آهنگ",PlayerService.repeatOne) { PlayerService.repeatOne = it }
@@ -1140,6 +1289,7 @@ class MainActivity : Activity() {
         npDownload.visibility = if (t.isPreview) View.VISIBLE else View.INVISIBLE
         listOf(miniPlay,npPlay).forEach {
             if(PlayerService.playing) it.set("pause",it.ink,"مکث") else it.set("play",it.ink,"پخش")
+            it.spinner = PlayerService.loading || PlayerService.buffering
         }
         val err = PlayerService.errorMessage
         if (err != null && PlayerService.errorKey == t.key && shownErrorKey != t.key) {
