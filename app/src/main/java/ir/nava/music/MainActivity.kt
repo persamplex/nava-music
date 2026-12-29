@@ -245,6 +245,8 @@ class MainActivity : Activity() {
         unregisterReceiver(downloads)
         if (observing) contentResolver.unregisterContentObserver(observer)
         handler.removeCallbacksAndMessages(null)
+        feedVersion++
+        feedWorker.shutdownNow()
         lookupPool.shutdownNow()
         io.shutdownNow()
         super.onDestroy()
@@ -302,31 +304,92 @@ class MainActivity : Activity() {
             }
         }
     }
-    private fun explore() {
-        if (fetching) return
+    private val feedWorker = Executors.newSingleThreadExecutor()
+    @Volatile private var feedVersion = 0
+    private var feed: Explore.Feed? = null
+    private var exploreStyle = ""
+    private var recent = emptySet<String>()
+    private var autoMore = true
+    private var feedError = false
+    private var exhausted = false
+    private var loadingMore = false
+
+    private fun selectStyle(style: String) {
+        if (style != exploreStyle) {
+            recent = suggestions.take(60).map { it.track.key }.toSet()
+            suggestions = emptyList()
+            exploreStyle = style
+            render(true)
+        }
+        explore()
+    }
+
+    private fun explore(append: Boolean = false) {
+        if (append && fetching) return
+        val version = ++feedVersion
+        val genre = exploreStyle
+        val previous = if (append) feed else null
+        if (!append && suggestions.isNotEmpty()) recent = suggestions.take(60).map { it.track.key }.toSet()
+        val avoid = recent
         fetching = true
+        loadingMore = append
+        autoMore = false
+        feedError = false
+        exhausted = false
         status()
-        val snapshot = tracks
-        val known = originals + snapshot
-        val profileTracks = if (catalog.enabled) snapshot else emptyList()
-        io.execute {
-            val items = runCatching {
-                Explore.fetch(buildProfile(profileTracks,signals),known,signals) { partial ->
-                    handler.post {
-                        if (!isDestroyed && suggestions.isEmpty()) {
-                            suggestions = removeLocal(partial)
-                            if (tab == 1) render()
-                        }
-                    }
+        val known = originals + tracks
+        val personal = if (catalog.enabled) tracks else emptyList()
+        feedWorker.execute {
+            if (version != feedVersion) return@execute
+            val session = previous ?: run {
+                val profile = buildProfile(if (genre.isEmpty()) personal else personal.filter { it.tags.genre == genre },signals)
+                Explore.Feed(genre,profile,Explore.terms(profile,genre))
+            }
+            val library = KnownSongs(known)
+            var requests = 0
+            var ended = false
+            val minimum = if (!append) 2 else if (session.available(avoid) < 60) 1 else 0
+            while ((requests < minimum || session.available(avoid) < 20) && requests < 4) {
+                if (version != feedVersion) return@execute
+                val term = session.nextTerm()
+                if (term == null) { ended = true; break }
+                try {
+                    session.add(Explore.search(term,75),library,signals)
+                } catch (_: Exception) {
+                    session.retry(term)
+                    break
                 }
-            }.getOrDefault(emptyList())
+                requests++
+                if (requests >= 2 && session.available(avoid) >= 8) break
+            }
+            if (version != feedVersion) return@execute
+            val page = session.page(avoid)
             handler.post {
-                if (isDestroyed) return@post
+                if (isDestroyed || version != feedVersion) return@post
+                feed = session
                 fetching = false
-                if (items.isNotEmpty()) suggestions = removeLocal(items) else toast("پیشنهاد تازه‌ای پیدا نشد")
-                if (tab == 1) render(true)
+                val next = removeLocal(page).filterNot { signals.isDismissed(it.track.key) }
+                if (next.isNotEmpty()) {
+                    if (append && PlayerService.current?.isPreview == true && PlayerService.queue == suggestions.map { it.track }) {
+                        PlayerService.queue = PlayerService.queue + next.map { it.track }
+                    }
+                    suggestions = if (append) suggestions + next else next
+                }
+                exhausted = ended && next.isEmpty()
+                feedError = next.isEmpty() && !ended
+                autoMore = next.isNotEmpty()
+                if (tab == 1) render(!append && next.isNotEmpty())
             }
         }
+    }
+    private fun scheduleMore() {
+        if (tab != 1 || fetching || !autoMore) return
+        handler.removeCallbacks(more)
+        handler.post(more)
+    }
+    private val more = Runnable {
+        if (tab == 1 && autoMore && !fetching && suggestions.isNotEmpty() &&
+            list.lastVisiblePosition >= suggestions.size - 6) explore(true)
     }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density + 0.5f).toInt()
@@ -415,6 +478,14 @@ class MainActivity : Activity() {
         }.apply {
             divider = null; isVerticalScrollBarEnabled = false
             adapter = this@MainActivity.adapter
+            setOnScrollListener(object: AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView, state: Int) {}
+                override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
+                    if (tab == 1 && total > 0 && visible > 0 && first + visible >= total-5 && autoMore && !fetching) {
+                        scheduleMore()
+                    }
+                }
+            })
             setOnItemClickListener { _,_,index,_ ->
                 if (index !in this@MainActivity.adapter.items.indices) return@setOnItemClickListener
                 PlayerService.queue = this@MainActivity.adapter.items
@@ -460,9 +531,12 @@ class MainActivity : Activity() {
     }
     private fun status() {
         tasteText.text = when {
+            tab == 1 && fetching && loadingMore -> "در حال گرفتن آهنگ‌های بیشتر…"
+            tab == 1 && exhausted -> "پیشنهاد تازه‌ای نمانده، دوباره تازه‌سازی کن"
+            tab == 1 && feedError -> "برای ادامه روی «تلاش دوباره» بزن"
             tab == 1 && fetching -> "در حال یافتن پیشنهادهای تازه…"
             tab == 1 && suggestions.isEmpty() -> "برای تلاش دوباره پایین بکش"
-            tab == 1 -> "بر اساس سلیقهٔ شنیداری تو"
+            tab == 1 -> exploreStyle.ifBlank { "بر اساس سلیقهٔ شنیداری تو" }
             scanning -> "در حال بررسی آهنگ‌ها…"
             !hasAudio() && tracks.isEmpty() -> "برای دسترسی به آهنگ‌ها پایین بکش"
             adapter.items.isEmpty() -> "هنوز آهنگی اینجا نیست"
@@ -510,10 +584,17 @@ class MainActivity : Activity() {
                 chip(genre,genre == filter) { filter = genre; likedOnly = false; render(true) }
             }
         } else {
+            if (feedError) chip("تلاش دوباره",false) { explore(true) }
+            chip("برای من",exploreStyle.isEmpty()) { selectStyle("") }
+            val styles = tracks.groupingBy { it.tags.genre }.eachCount().entries
+                .sortedByDescending { it.value }.map { it.key }.filter { it != "نامشخص" }
+            (styles.ifEmpty { listOf("رپ فارسی","پاپ فارسی","سنتی","راک خارجی","الکترونیک") } +
+                listOfNotNull(exploreStyle.takeIf { it.isNotEmpty() })).distinct().forEach { style ->
+                chip(style,style == exploreStyle) { selectStyle(style) }
+            }
             chip("تازه‌سازی",false) { explore() }
-            filters.put(label("پیش‌نمایش کوتاه آهنگ‌ها",13,muted))
         }
-        if (lastTab != tab || (reset && filter.isEmpty())) {
+        if (lastTab != tab || (tab == 0 && reset && filter.isEmpty())) {
             lastTab = tab
             val scroller = filters.parent as HorizontalScrollView
             scroller.post { scroller.scrollTo(filters.width,0) }
@@ -558,6 +639,7 @@ class MainActivity : Activity() {
         override fun getView(i:Int,old:View?,parent:ViewGroup):View {
             val r = old as? SongRow ?: SongRow()
             val t = items.getOrNull(i) ?: return View(this@MainActivity)
+            if (t.isPreview && i >= items.size - 6) scheduleMore()
             val active = t.key == PlayerService.current?.key
             r.title.text = t.title
             r.title.setTextColor(if(active) accent else Color.WHITE)

@@ -15,7 +15,7 @@ object Explore {
         LookupPacer.apple.acquire(!metadataOnly)
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 12000; conn.readTimeout = 12000
-        conn.setRequestProperty("User-Agent", "Nava/1.9")
+        conn.setRequestProperty("User-Agent", "Nava/2.0")
         val text = try {
             if (conn.responseCode == 429) LookupPacer.apple.throttle(conn.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L)
             conn.inputStream.bufferedReader().use { it.readText() }
@@ -37,66 +37,87 @@ object Explore {
         return out
     }
 
-    fun fetch(profile: Profile, known: List<Track>, signals: Signals, partial: (List<Suggestion>) -> Unit = {}): List<Suggestion> {
-        val terms = linkedSetOf<String>()
-        profile.artists.take(3).forEach { terms.add(it.first) }
-        profile.genres.firstOrNull()?.let { KB.similarArtists(it.first).take(6).forEach { a -> terms.add(a) } }
-        if (terms.isEmpty()) terms.addAll(listOf("Persian rap", "Amin Tijay", "Mohsen Chavoshi"))
-        val library = KnownSongs(known)
-        val topGenre = profile.genres.firstOrNull()?.first
-        val topMood = profile.moods.firstOrNull()?.first
-        val topStyle = profile.styles.firstOrNull()?.first
-        val seen = mutableSetOf<String>(); val out = mutableListOf<Suggestion>()
-        for (term in terms.take(10)) {
-            val found = try { search(term) } catch (e: Exception) { emptyList() }
-            for (t in found) {
-                val k = "${t.artist.lowercase()}|${t.title.lowercase()}"
-                if (library.contains(t) || k in seen || signals.isDismissed(t.key)) continue
-                seen.add(k)
-                val tags = t.tags
-                var score = 0.0
-                if (tags.genre == topGenre) score += 3
-                if (topMood != null && topMood in tags.moods) score += 2
-                if (topStyle != null && topStyle in tags.styles) score += 1
-                if (profile.artists.any { it.first.equals(t.artist, true) }) score += 2.5
-                val reason = buildString {
-                    append("چون ")
-                    append(topGenre ?: tags.genre)
-                    if (topMood != null) append("ِ $topMood")
-                    if (topStyle != null) append(" و $topStyle")
-                    append(" گوش می‌دی")
-                }
-                out.add(Suggestion(t, reason, score))
-            }
-            if (out.isNotEmpty()) partial(rank(out))
-            if (out.size >= 45 && out.distinctBy { it.track.artist }.size >= 12) break
+    private val seeds = mapOf(
+        "رپ" to "hip hop|rap|Kendrick Lamar|Drake|Eminem|Travis Scott",
+        "پاپ" to "pop|Taylor Swift|Adele|Billie Eilish|Dua Lipa",
+        "راک" to "rock|Radiohead|Nirvana|Queen|Arctic Monkeys",
+        "راک فارسی" to "Kiosk|O-Hum|Radio Tehran|Kaveh Afagh",
+        "الکترونیک" to "electronic|house|Daft Punk|Avicii|Alan Walker|Skrillex",
+        "متال" to "metal|Metallica|Slipknot|Iron Maiden",
+        "جاز" to "jazz|Miles Davis|John Coltrane",
+        "بلوز" to "blues|B.B. King|Muddy Waters",
+        "کلاسیک" to "classical|Mozart|Bach|Chopin",
+        "آر اند بی" to "R&B|SZA|Frank Ocean",
+        "کی‌پاپ" to "k-pop|BLACKPINK|BTS",
+        "موسیقی فیلم" to "soundtrack|Hans Zimmer|Ennio Morricone",
+        "لاتین" to "latin|reggaeton", "رگی" to "reggae|Bob Marley",
+        "لوفای" to "lofi|lo-fi beats", "کانتری" to "country|Johnny Cash",
+        "بی‌کلام" to "instrumental|piano", "محلی" to "folk|traditional folk"
+    )
+
+    fun terms(profile: Profile, genre: String): List<String> {
+        val styles = if (genre.isNotEmpty()) listOf(genre) else
+            profile.genres.take(5).map { it.first }.ifEmpty { listOf("رپ فارسی","پاپ فارسی","سنتی") }
+        val artists = profile.artists.take(40).map { it.first }.filter { it != "نامشخص" }
+        val related = styles.flatMap { style ->
+            seeds[style]?.split('|') ?: seeds[style.removeSuffix(" خارجی")]?.split('|') ?: KB.similarArtists(style)
         }
-        return rank(out)
+        val preferred = artists.take(8).shuffled().take(2)
+        return (preferred + related.shuffled().take(3)).shuffled().plus((related + artists).shuffled())
+            .distinctBy { it.lowercase() }
     }
-    private fun rank(out: List<Suggestion>): List<Suggestion> {
-        // تنوع: حداکثر ۲ آهنگ از هر خواننده در دور اول، سقف کلی ۳، و هیچ دو آهنگ هم‌خواننده پشت سر هم
-        val sorted = out.sortedByDescending { it.score }
-        val byArtist = sorted.groupBy { it.track.artist.lowercase() }
-            .mapValues { ArrayDeque(it.value) }
-        val picked = mutableListOf<Suggestion>()
-        val counts = mutableMapOf<String, Int>()
-        var progressed = true
-        while (picked.size < 30 && progressed) {
-            progressed = false
-            val order = byArtist.entries
-                .filter { it.value.isNotEmpty() && (counts[it.key] ?: 0) < 3 }
-                .sortedByDescending { it.value.first().score }
-            for ((artist, queue) in order) {
-                if (picked.size >= 30) break
-                if (picked.lastOrNull()?.track?.artist?.lowercase() == artist && order.size > 1) continue
-                // دور اول سقف ۲، بعد از یک چرخش کامل سقف ۳
-                val cap = if (picked.size < 16) 2 else 3
-                if ((counts[artist] ?: 0) >= cap) continue
-                picked.add(queue.removeFirst())
-                counts[artist] = (counts[artist] ?: 0) + 1
-                progressed = true
+
+    /** One independently shuffled queue per refresh. Used only by the feed worker. */
+    class Feed(val genre: String, private val profile: Profile, initial: List<String>) {
+        private val queries = ArrayDeque(initial)
+        private val queued = initial.map { it.lowercase() }.toMutableSet()
+        private val pool = linkedMapOf<String,Suggestion>()
+        private val seen = hashSetOf<String>()
+        private val ids = hashSetOf<Long>()
+        private fun identity(t: Track) = SongSearch.normalize(t.key).lowercase()
+            .replace("ي","ی").replace("ك","ک").replace(" ","")
+        fun add(found: List<Track>, library: KnownSongs, signals: Signals) {
+            for (t in found) {
+                val style = t.tags.genre
+                if (genre.isNotEmpty() && style != genre) continue
+                val key = identity(t)
+                if (key in seen || (t.id > 0 && t.id in ids) || library.contains(t) || signals.isDismissed(t.key)) continue
+                seen.add(key)
+                if (t.id > 0) ids.add(t.id)
+                val affinity = profile.genres.take(4).indexOfFirst { it.first == style }
+                val score = (if (affinity >= 0) (4-affinity)*0.45 else 0.0) +
+                    (if (profile.artists.take(12).any { it.first.equals(t.artist,true) }) 1.0 else 0.0) +
+                    (if (profile.moods.take(2).any { it.first in t.tags.moods }) 0.6 else 0.0) +
+                    kotlin.random.Random.nextDouble(2.5)
+                pool[key] = Suggestion(t,style,score)
+                for (artist in t.artist.split(" & ",", ")) {
+                    if (artist.length in 2..80 && artist != "نامشخص" && queued.add(artist.lowercase()))
+                        queries.addLast(artist)
+                }
             }
         }
-        return picked
+        fun retry(term: String) { queries.addLast(term) }
+        fun nextTerm() = queries.removeFirstOrNull()
+        fun available(recent: Set<String>) = pool.values.count { it.track.key !in recent }
+        fun page(recent: Set<String>, limit: Int = 20): List<Suggestion> {
+            val candidates = pool.values.sortedWith(compareBy<Suggestion> { it.track.key in recent }
+                .thenByDescending { it.score }).toMutableList()
+            val picks = mutableListOf<Suggestion>()
+            val counts = mutableMapOf<String,Int>()
+            while (picks.size < limit && candidates.isNotEmpty()) {
+                val fresh = candidates.first().track.key !in recent
+                if (!fresh && picks.isNotEmpty() && picks.first().track.key !in recent) break
+                val range = if (fresh) candidates.takeWhile { it.track.key !in recent } else candidates
+                if (picks.size >= 8 && counts.size == 1 && range.all { (counts[it.track.artist] ?: 0) >= 5 } && queries.isNotEmpty()) break
+                val next = range.minByOrNull {
+                    (counts[it.track.artist] ?: 0) + if (it.track.artist == picks.lastOrNull()?.track?.artist) 2 else 0
+                } ?: break
+                picks.add(next)
+                candidates.remove(next)
+                pool.remove(identity(next.track))
+                counts[next.track.artist] = (counts[next.track.artist] ?: 0)+1
+            }
+            return picks
+        }
     }
 }
