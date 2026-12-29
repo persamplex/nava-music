@@ -13,8 +13,9 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import android.os.Handler
-import android.os.Looper
+import java.util.concurrent.atomic.AtomicReference
+import java.io.ByteArrayOutputStream
+import java.io.InterruptedIOException
 
 internal object SongSearch {
     private const val BASE = "https://music.saow.dpdns.org/api/v1"
@@ -68,21 +69,44 @@ internal object SongSearch {
         }
     }
 
-    private fun search(q: String, deadline: LookupDeadline): Result {
+    /** Network failure limits only; no total search deadline. Keep waiting for
+     * the complete metadata response unless the user cancels or the network fails. */
+    private fun search(q: String, cancelled: AtomicBoolean,
+                       activeConnection: AtomicReference<HttpURLConnection?>): Result {
+        if (cancelled.get()) throw InterruptedIOException("Search cancelled")
         val url = URL("$BASE/search?q=" + URLEncoder.encode(q, "UTF-8"))
         val connection = url.openConnection() as HttpURLConnection
+        activeConnection.set(connection)
         return try {
-            connection.connectTimeout = deadline.timeout(6000)
-            connection.readTimeout = deadline.timeout()
+            if (cancelled.get()) throw InterruptedIOException("Search cancelled")
+            connection.connectTimeout = 10000
+            // Match the existing server/proxy's ordinary network-failure grace.
+            // This is an inactivity timeout, not an 18-second search cutoff.
+            connection.readTimeout = 80000
             connection.instanceFollowRedirects = false
-            val code = connection.responseCode
-            when (code) {
-                200 -> parse(deadline.body(connection))
+            when (connection.responseCode) {
+                200 -> {
+                    val body = connection.inputStream.use { input ->
+                        val output = ByteArrayOutputStream(); val bytes = ByteArray(8192)
+                        while (true) {
+                            if (cancelled.get()) throw InterruptedIOException("Search cancelled")
+                            val n=input.read(bytes)
+                            if (n<0) break
+                            if (output.size()+n>2_000_000) throw java.io.IOException("Metadata response too large")
+                            output.write(bytes,0,n)
+                        }
+                        output.toString("UTF-8")
+                    }
+                    parse(body)
+                }
                 400 -> Result("عنوان باید بین ۱ تا ۱۵۰ نویسه باشد",outcome=Outcome.INVALID)
-                429 -> Result("سرویس شلوغ است. یک دقیقه بعد دوباره تلاش کن",outcome=Outcome.UNAVAILABLE)
+                429 -> Result("سرویس شلوغ است. کمی بعد دوباره تلاش کن",outcome=Outcome.UNAVAILABLE)
                 else -> Result("سرویس جست‌وجو فعلاً در دسترس نیست",outcome=Outcome.UNAVAILABLE)
             }
-        } finally { connection.disconnect() }
+        } finally {
+            activeConnection.compareAndSet(connection,null)
+            connection.disconnect()
+        }
     }
 
     fun verified(track: Track, result: Result): Result {
@@ -115,35 +139,26 @@ internal object SongSearch {
         }
         val loading = NavaLoadingDialog(activity).show()
         val cancelled = AtomicBoolean()
-        loading.setOnDismissListener { cancelled.set(true) }
+        val activeConnection = AtomicReference<HttpURLConnection?>(null)
+        loading.setOnDismissListener {
+            cancelled.set(true)
+            // Close the live request off the main thread on cancellation.
+            activeConnection.getAndSet(null)?.let { connection ->
+                Thread { runCatching { connection.disconnect() } }.apply { isDaemon=true }.start()
+            }
+        }
         val searchStarted = System.currentTimeMillis()
         Telemetry.log("download_search", JSONObject().put("stage", "start")
             .put("queryVariants", queries.size))
-        val ui = Handler(Looper.getMainLooper())
-        val uiTimeout = Runnable {
-            if (loading.isShowing && !activity.isFinishing && !activity.isDestroyed) {
-                loading.dismiss()
-                Telemetry.log("download_search",JSONObject().put("stage","result")
-                    .put("outcome","timeout").put("durationMs",System.currentTimeMillis()-searchStarted))
-                Telemetry.flush()
-                Toast.makeText(activity,"زمان جست‌وجو تمام شد؛ دوباره تلاش کن",Toast.LENGTH_LONG).show()
-            }
-        }
-        ui.postDelayed(uiTimeout,18_500)
         foregroundWorker.execute {
             var attempts = 0
-            val deadline = LookupDeadline(18_000L)
             val result = LookupPacer.foregroundLookup {
                 try {
                     var response = Result("جست‌وجو کامل نشد. کمی بعد دوباره تلاش کن",outcome=Outcome.PARTIAL)
                     for (query in queries) {
                         if (cancelled.get()) break
-                        if (attempts > 0 && deadline.remaining() < 4000L) {
-                            response = Result("جست‌وجو کامل نشد. کمی بعد دوباره تلاش کن",outcome=Outcome.PARTIAL)
-                            break
-                        }
                         attempts++
-                        response = verified(track,search(query,deadline))
+                        response = verified(track,search(query,cancelled,activeConnection))
                         // A second independent query may disambiguate a rejected identity;
                         // never retry a timeout, invalid or partial result.
                         if (!response.retry || response.songs.isNotEmpty()) break
@@ -157,7 +172,6 @@ internal object SongSearch {
             }
             activeLookup.set(false)
             activity.runOnUiThread {
-                ui.removeCallbacks(uiTimeout)
                 if (!loading.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 loading.dismiss()
                 val songs = result.songs
