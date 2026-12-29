@@ -50,6 +50,10 @@ class MainActivity : Activity() {
     private lateinit var profileAvatar: ImageView
     private lateinit var profileName: TextView
     private lateinit var profileTaste: TextView
+    private lateinit var profilePage: FrameLayout
+    private lateinit var profilePhotoPreview: ImageView
+    private lateinit var profileNameInput: EditText
+    private var profilePhotoDraft = ""
     private lateinit var settingsPage: FrameLayout
     private var settingsRefresh: (() -> Unit)? = null
     private lateinit var logoWave: Glyph
@@ -560,10 +564,11 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode,resultCode,data)
         if (requestCode == 401) {
             val uri = data?.data
-            if (resultCode == RESULT_OK && uri != null) {
-                runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                profilePrefs().edit().putString("photo", uri.toString()).apply()
-                refreshProfile(); toast("عکس پروفایل عوض شد")
+            if (resultCode == RESULT_OK && uri != null &&
+                ::profilePage.isInitialized && profilePage.visibility == View.VISIBLE) {
+                // The document picker grants temporary read access. Persist it only on Save.
+                profilePhotoDraft = uri.toString()
+                showProfilePhoto(profilePhotoPreview, profilePhotoDraft)
             }
             return
         }
@@ -1299,22 +1304,24 @@ class MainActivity : Activity() {
             isClickable = true
         }
         val headRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        profileAvatar = art(30).apply { setOnClickListener { pickProfilePhoto() } }
+        profileAvatar = art(32).apply {
+            contentDescription = "پروفایل نوا"
+            setOnClickListener { openProfile() }
+        }
         headRow.put(profileAvatar,64,64); headRow.space(12)
         val names = row(true)
         profileName = label("",18,Color.WHITE,true)
         profileTaste = label("",13,muted)
         names.put(profileName,-1); names.put(profileTaste,-1)
         headRow.put(names,0,-2,1f)
-        drawerPanel.put(headRow,-1); drawerPanel.space(8)
-        drawerPanel.put(label("ویرایش اسم و عکس",13,accent,true).apply {
-            setOnClickListener { editProfile() } })
-        drawerPanel.space(18)
+        drawerPanel.put(headRow,-1); drawerPanel.space(18)
+        drawerPanel.put(actionRow("پروفایل  ‹","نام و عکس پروفایل") { openProfile() },-1)
+        drawerPanel.space(10)
         drawerPanel.put(label("تنظیمات  ‹",16,Color.WHITE,true).apply {
             background = box(panel,14); setPadding(dp(14),dp(15),dp(14),dp(15))
             setOnClickListener { closeDrawer(); openSettings() } },-1)
         drawerPanel.space(10)
-        drawerPanel.put(label("پروفایل، ارسال لاگ، مکث هدفون و پخش‌کننده پیش‌فرض",12,muted),-1)
+        drawerPanel.put(label("ارسال لاگ، مکث هدفون و پخش‌کننده پیش‌فرض",12,muted),-1)
         drawerPanel.put(View(this),-1,0,1f)
         val ver = runCatching { packageManager.getPackageInfo(packageName,0).versionName }.getOrDefault("")
         drawerPanel.put(label("نوا نسخه $ver",13,muted))
@@ -1444,13 +1451,7 @@ class MainActivity : Activity() {
         val prof = runCatching { recentProfile(tracks, signals) }.getOrNull()
         val g = prof?.genres?.firstOrNull()?.first; val m = prof?.moods?.firstOrNull()?.first
         profileTaste.text = listOfNotNull(g,m).joinToString(" · ").ifBlank { "سلیقه‌ت در حال ساخته شدنه" }
-        val photo = profilePrefs().getString("photo","")
-        if (!photo.isNullOrBlank()) io.execute {
-            val bmp = runCatching { contentResolver.openInputStream(Uri.parse(photo))?.use {
-                BitmapFactory.decodeStream(it) } }.getOrNull()
-            if (bmp != null) handler.post { profileAvatar.setImageBitmap(bmp) }
-            else handler.post { profileAvatar.setImageBitmap(Cover.placeholder("نوا","",300)) }
-        } else profileAvatar.setImageBitmap(Cover.placeholder("نوا","",300))
+        showProfilePhoto(profileAvatar, profilePrefs().getString("photo","").orEmpty())
         refreshSettings()
     }
     private fun openDrawer() {
@@ -1473,17 +1474,160 @@ class MainActivity : Activity() {
         }
         runCatching { startActivityForResult(i, 401) }
     }
-    private fun editProfile() {
-        val input = EditText(this).apply {
-            setText(profilePrefs().getString("name","")); hint = "اسمت"
-            setTextColor(Color.WHITE); setHintTextColor(muted)
+    private fun showProfilePhoto(target: ImageView, photo: String) {
+        // Do not allow an older image decode to overwrite a newer selection.
+        if (target.tag == photo && target.drawable != null) return
+        target.tag = photo
+        target.setImageBitmap(Cover.placeholder("نوا","",300))
+        if (photo.isBlank()) return
+        io.execute {
+            val bmp = runCatching {
+                val uri = Uri.parse(photo)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,bounds) }
+                var sample = 1
+                while (maxOf(bounds.outWidth,bounds.outHeight) / sample > 640) sample *= 2
+                val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,options) }
+            }.getOrNull()
+            handler.post {
+                if (!isDestroyed && target.tag == photo && bmp != null) target.setImageBitmap(bmp)
+            }
         }
-        AlertDialog.Builder(this).setTitle("پروفایل نوا").setView(input)
-            .setPositiveButton("ذخیره") { _,_ ->
-                profilePrefs().edit().putString("name", input.text.toString().trim()).apply()
-                refreshProfile() }
-            .setNeutralButton("عکس پروفایل") { _,_ -> pickProfilePhoto() }
-            .setNegativeButton("لغو", null).show()
+    }
+
+    private fun buildProfilePage(): FrameLayout {
+        val wrap = FrameLayout(this).apply {
+            visibility = View.GONE; setBackgroundColor(bg)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            isClickable = true; isFocusableInTouchMode = true
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true; isVerticalScrollBarEnabled = false
+        }
+        val col = row(true).apply { setPadding(dp(20),dp(14),dp(20),dp(28)) }
+        val head = row()
+        head.put(label("پروفایل",24,Color.WHITE,true),0,-2,1f)
+        head.put(label("بازگشت ‹",14,accent,true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(14),0,dp(14),0)
+            background = box(panel,14)
+            contentDescription = "بازگشت از پروفایل"
+            setOnClickListener { closeProfile() }
+        },-2,48)
+        col.put(head,-1); col.space(9)
+        col.put(label("نام و تصویر خودت را شخصی‌سازی کن",13,muted).apply {
+            maxLines = 2
+        },-1)
+        col.space(20)
+        val photoCard = row(true).apply {
+            background = box(panel,24)
+            setPadding(dp(20),dp(24),dp(20),dp(22))
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val portrait = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(40,255,154,117)); cornerRadius = dp(58).toFloat()
+                setStroke(dp(2),accent)
+            }
+            setPadding(dp(4),dp(4),dp(4),dp(4))
+        }
+        profilePhotoPreview = art(52).apply {
+            contentDescription = "عکس پروفایل"
+            setOnClickListener { pickProfilePhoto() }
+        }
+        portrait.addView(profilePhotoPreview,-1,-1)
+        photoCard.put(portrait,112,112); photoCard.space(14)
+        photoCard.put(label("عکس پروفایل",16,Color.WHITE,true).apply {
+            gravity = Gravity.CENTER
+        },-1)
+        photoCard.space(10)
+        photoCard.put(label("انتخاب عکس",14,accent,true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(18),0,dp(18),0)
+            background = box(Color.argb(38,255,154,117),15)
+            setOnClickListener { pickProfilePhoto() }
+        },-2,48)
+        col.put(photoCard,-1); col.space(14)
+        val nameCard = row(true).apply {
+            background = box(panel,20); setPadding(dp(16),dp(16),dp(16),dp(16))
+        }
+        nameCard.put(label("نام نمایشی",15,Color.WHITE,true),-1)
+        nameCard.space(10)
+        profileNameInput = EditText(this).apply {
+            hint = "اسمت"
+            setTextColor(Color.WHITE); setHintTextColor(muted)
+            textSize = 16f; setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PERSON_NAME
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            gravity = Gravity.RIGHT or Gravity.CENTER_VERTICAL
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            background = GradientDrawable().apply {
+                setColor(bg); cornerRadius = dp(14).toFloat()
+                setStroke(dp(1),Color.rgb(65,66,81))
+            }
+            setPadding(dp(14),0,dp(14),0)
+            contentDescription = "نام نمایشی پروفایل"
+        }
+        nameCard.put(profileNameInput,-1,56)
+        col.put(nameCard,-1); col.space(20)
+        col.put(label("ذخیره تغییرات",16,Color.rgb(31,21,20),true).apply {
+            gravity = Gravity.CENTER; background = box(accent,17)
+            setOnClickListener { saveProfile() }
+        },-1,54)
+        col.space(8)
+        col.put(label("انصراف",14,muted,true).apply {
+            gravity = Gravity.CENTER; setOnClickListener { closeProfile() }
+        },-1,48)
+        scroll.addView(col,-1,-2); wrap.addView(scroll,-1,-1)
+        return wrap
+    }
+
+    private fun openProfile() {
+        if (profilePage.visibility == View.VISIBLE) return
+        closeDrawer()
+        profileNameInput.setText(profilePrefs().getString("name","").orEmpty())
+        profilePhotoDraft = profilePrefs().getString("photo","").orEmpty()
+        showProfilePhoto(profilePhotoPreview,profilePhotoDraft)
+        profilePage.animate().cancel()
+        profilePage.visibility = View.VISIBLE
+        profilePage.requestFocus()
+        profilePage.alpha = 0f; profilePage.translationX = -dp(30).toFloat()
+        profilePage.animate().alpha(1f).translationX(0f).setDuration(220).start()
+    }
+
+    private fun saveProfile() {
+        val prefs = profilePrefs()
+        val oldPhoto = prefs.getString("photo","").orEmpty()
+        if (profilePhotoDraft != oldPhoto && profilePhotoDraft.isNotBlank()) {
+            val kept = runCatching {
+                contentResolver.takePersistableUriPermission(
+                    Uri.parse(profilePhotoDraft), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }.isSuccess
+            if (!kept) {
+                toast("امکان ذخیره این عکس نیست؛ عکس دیگری انتخاب کن")
+                return
+            }
+        }
+        prefs.edit().putString("name",profileNameInput.text.toString().trim())
+            .putString("photo",profilePhotoDraft).apply()
+        refreshProfile()
+        closeProfile()
+        toast("پروفایل ذخیره شد")
+    }
+
+    private fun closeProfile() {
+        if (profilePage.visibility != View.VISIBLE) return
+        (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+            .hideSoftInputFromWindow(profileNameInput.windowToken,0)
+        profileNameInput.clearFocus()
+        profilePage.animate().cancel()
+        profilePage.animate().alpha(0f).translationX(-dp(24).toFloat()).setDuration(180)
+            .withEndAction {
+                profilePage.visibility = View.GONE; profilePage.alpha = 1f
+                profilePage.translationX = 0f
+            }.start()
     }
 
     private fun faNum(n: Int): String =
@@ -1804,6 +1948,8 @@ class MainActivity : Activity() {
         root.addView(main,-1,-1)
         drawer = buildDrawer()
         root.addView(drawer,-1,-1)
+        profilePage = buildProfilePage()
+        root.addView(profilePage,-1,-1)
         settingsPage = buildSettingsPage()
         root.addView(settingsPage,-1,-1)
         wheelPage = buildWheelPage()
@@ -1831,6 +1977,7 @@ class MainActivity : Activity() {
             main.setPadding(0, top, 0, bottom)
             searchOverlay.setPadding(dp(16), top + dp(10), dp(16), bottom)
             drawerPanel.setPadding(dp(20), top + dp(18), dp(20), bottom + dp(18))
+            profilePage.setPadding(0, top, 0, bottom)
             settingsPage.setPadding(0, top, 0, bottom)
             wheelPage.setPadding(0, top, 0, bottom)
             nowPlaying.setPadding(dp(16), top, dp(16), bottom + dp(12))
@@ -2298,6 +2445,7 @@ class MainActivity : Activity() {
     }
     override fun onBackPressed() {
         when {
+            ::profilePage.isInitialized && profilePage.visibility == View.VISIBLE -> closeProfile()
             ::settingsPage.isInitialized && settingsPage.visibility == View.VISIBLE -> closeSettings()
             ::drawer.isInitialized && drawer.visibility == View.VISIBLE -> closeDrawer()
             nowPlaying.visibility == View.VISIBLE -> open(false)
