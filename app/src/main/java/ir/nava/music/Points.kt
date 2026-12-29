@@ -16,6 +16,15 @@ data class PointsState(
     val alreadyClaimed: Boolean = false
 )
 
+/** Result for the generic authorized-transfer accounting lifecycle.
+ * A transfer implementation must verify its own success before committing. */
+data class TransferPointsResult(
+    val points: PointsState, val ok: Boolean, val transferState: String,
+    val error: String, val idempotent: Boolean, val reservationExpiresAt: Long
+) {
+    val insufficientPoints: Boolean get() = error == "insufficient_points"
+}
+
 object Points {
     val rewards = listOf(1, 2, 3, 5, 2, 10, 3, 20)
     private val io = Executors.newSingleThreadExecutor()
@@ -59,6 +68,42 @@ object Points {
             if (st == null) st = parse(app, Sync.pointsRequest(app, "POST", "/wheel/spin",
                 JSONObject().put("claimId", claim)))
             done(st)
+        }
+    }
+
+    fun newTransferId(): String = "transfer-" + UUID.randomUUID().toString()
+
+    // Keep the same ID through retries and persist it until the authorized
+    // transfer has completed or been cancelled. Never commit merely because
+    // a lookup succeeded or a transfer started.
+    fun reserveTransfer(ctx: Context, transferId: String, done: (TransferPointsResult?) -> Unit) {
+        transfer(ctx, "reserve", transferId, done)
+    }
+
+    fun commitTransfer(ctx: Context, transferId: String, done: (TransferPointsResult?) -> Unit) {
+        transfer(ctx, "commit", transferId, done)
+    }
+
+    fun releaseTransfer(ctx: Context, transferId: String, done: (TransferPointsResult?) -> Unit) {
+        transfer(ctx, "release", transferId, done)
+    }
+
+    private fun transfer(ctx: Context, action: String, transferId: String,
+                         done: (TransferPointsResult?) -> Unit) {
+        val app = ctx.applicationContext
+        io.execute {
+            val body = JSONObject().put("transferId", transferId)
+            val path = "/points/transfer/$action"
+            var json = Sync.pointsRequest(app, "POST", path, body)
+            if (json == null) json = Sync.pointsRequest(app, "POST", path, body)
+            val j = json
+            val points = parse(app, j)
+            val result = if (j != null && points != null && j.has("transferState")) {
+                TransferPointsResult(points, j.optBoolean("ok"), j.optString("transferState"),
+                    j.optString("error"), j.optBoolean("idempotent"),
+                    j.optLong("reservationExpiresAt"))
+            } else null
+            done(result)
         }
     }
 
