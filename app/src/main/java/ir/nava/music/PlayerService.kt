@@ -23,6 +23,8 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
 import kotlin.random.Random
 import org.json.JSONObject
 
@@ -56,9 +58,9 @@ class PlayerService : Service() {
                 listener?.invoke()
             }
         }
-        fun positionMs(): Int = try { if (loading) 0 else instance?.player?.currentPosition ?: 0 } catch (e: Exception) { 0 }
-        fun durationMs(): Int = try { if (loading) 0 else (instance?.player?.duration ?: 0).coerceAtLeast(0) } catch (e: Exception) { 0 }
-        fun seekTo(ms: Int) { try { if (!loading) instance?.player?.seekTo(ms) } catch (e: Exception) {} }
+        fun positionMs(): Int = try { if (loading || instance?.prepared != true) 0 else instance?.player?.currentPosition ?: 0 } catch (e: Exception) { 0 }
+        fun durationMs(): Int = try { if (loading || instance?.prepared != true) 0 else (instance?.player?.duration ?: 0).coerceAtLeast(0) } catch (e: Exception) { 0 }
+        fun seekTo(ms: Int) { try { if (!loading && instance?.prepared == true) instance?.player?.seekTo(ms) } catch (e: Exception) {} }
     }
 
     private var player: MediaPlayer? = null
@@ -71,6 +73,12 @@ class PlayerService : Service() {
     private var generation = 0
     private var lastPlayAt = 0L
     private var lastToggleAt = 0L
+    @Volatile var prepared = false
+    private var lastSkipAt = 0L
+    private val retriedKeys = mutableSetOf<String>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var notifArtId = -1L
+    private var notifArt: android.graphics.Bitmap? = null
     // headphone safety: disconnect/focus-loss pauses instantly and never
     // auto-resumes on reconnect; only an explicit play press resumes
     private var wantPlay = false
@@ -204,7 +212,7 @@ class PlayerService : Service() {
         wantPlay = true; pausedByDisconnect = false
         requestFocus()
         val gen = ++generation
-        errorMessage = null; errorKey = null; loading = true; buffering = false
+        errorMessage = null; errorKey = null; loading = true; buffering = false; prepared = false
         // validate preview URL before touching MediaPlayer (error -38 loop guard)
         if (t.isPreview && (t.uri.isBlank() || !t.uri.startsWith("http"))) {
             if (failedKeys.add(t.key)) Telemetry.log("preview_result", Telemetry.track(t)
@@ -237,7 +245,7 @@ class PlayerService : Service() {
                 setDataSource(applicationContext, Uri.parse(t.uri))
                 setOnPreparedListener {
                     if (gen != generation) { try { it.release() } catch (e: Exception) {}; return@setOnPreparedListener }
-                    loading = false; buffering = false; consecutiveFailures = 0
+                    loading = false; buffering = false; consecutiveFailures = 0; prepared = true; retriedKeys.remove(t.key)
                     if (!wantPlay) { playing = false; update(); return@setOnPreparedListener }
                     it.start(); playing = true; startedAt = System.currentTimeMillis(); update()
                     Telemetry.log("play_start", Telemetry.track(t))
@@ -270,6 +278,19 @@ class PlayerService : Service() {
                         Telemetry.flush()
                     }
                     if (gen != generation) return@setOnErrorListener true
+                    prepared = false
+                    // local -38: file often just downloaded / MediaStore not
+                    // settled yet. Retry SAME track once after a beat instead
+                    // of erroring out (Hunt / First Class in logs).
+                    if (!t.isPreview && retriedKeys.add(t.key)) {
+                        try { mp.release() } catch (e: Exception) {}
+                        if (player === mp) player = null
+                        loading = true; playing = false; update()
+                        mainHandler.postDelayed({
+                            if (gen == generation && current?.key == t.key && wantPlay) playCurrent()
+                        }, 900)
+                        return@setOnErrorListener true
+                    }
                     try { mp.release() } catch (e: Exception) {}
                     if (player === mp) player = null
                     // NEVER auto-advance on preview error: stay on this track,
@@ -304,6 +325,7 @@ class PlayerService : Service() {
             consecutiveFailures = 0
             playCurrent(); return
         }
+        if (!prepared) { update(); return } // start() before prepare = -38/invalid state
         try { player?.start(); playing = true } catch (e: Exception) {
             try { player?.release() } catch (_: Exception) {}
             player = null; playing = false
@@ -313,7 +335,9 @@ class PlayerService : Service() {
 
     private fun pause() {
         wantPlay = false
-        try { player?.pause() } catch (e: Exception) {}
+        // pause() before prepare throws invalid-state; wantPlay=false is
+        // enough, prepared listener will not start it
+        if (prepared) try { player?.pause() } catch (e: Exception) {}
         playing = false; loading = false; buffering = false; lastEndAt = System.currentTimeMillis()
         getSystemService(NotificationManager::class.java).notify(1, buildNotification())
         update()
@@ -321,6 +345,9 @@ class PlayerService : Service() {
 
     private fun next(auto: Boolean) {
         if (queue.isEmpty()) return
+        val nowSkip = System.currentTimeMillis()
+        if (!auto && nowSkip - lastSkipAt < 280) return
+        lastSkipAt = nowSkip
         if (!auto) recordStay(completed = false)
         lastEndAt = System.currentTimeMillis()
         index = if (shuffle && queue.size > 1) {
@@ -331,6 +358,9 @@ class PlayerService : Service() {
 
     private fun prev(force: Boolean = false) {
         if (queue.isEmpty()) return
+        val nowSkip = System.currentTimeMillis()
+        if (nowSkip - lastSkipAt < 280) return
+        lastSkipAt = nowSkip
         if (!force && positionMs() > 4000) { seekTo(0); return }
         recordStay(completed = false)
         index = (index - 1 + queue.size) % queue.size
@@ -375,10 +405,20 @@ class PlayerService : Service() {
                 .setShowActionsInCompactView(0, 1, 2))
         try {
             if (t != null && !t.isPreview && t.albumId > 0) {
-                val uri = Uri.parse("content://media/external/audio/albumart/${t.albumId}")
-                contentResolver.openInputStream(uri)?.use {
-                    b.setLargeIcon(BitmapFactory.decodeStream(it))
+                if (notifArtId != t.albumId) {
+                    notifArtId = t.albumId
+                    val uri = Uri.parse("content://media/external/audio/albumart/${t.albumId}")
+                    notifArt = contentResolver.openInputStream(uri)?.use { input ->
+                        val bytes = input.readBytes()
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                        var sample = 1
+                        while (bounds.outWidth / (sample * 2) >= 160) sample *= 2
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                            BitmapFactory.Options().apply { inSampleSize = sample })
+                    }
                 }
+                notifArt?.let { b.setLargeIcon(it) }
             }
         } catch (e: Exception) {}
         return b.build()

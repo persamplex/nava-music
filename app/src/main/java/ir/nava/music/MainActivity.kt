@@ -40,6 +40,8 @@ class MainActivity : Activity() {
     private var lastKnownCount = -1
     private var retriedMissed = false
     private var renderQueued = false
+    private var stateTotals: Map<LookupState,Int> = emptyMap()
+    private var stateTotalsFor: Map<String,LookupState>? = null
     private lateinit var exploreBox: LinearLayout
     private lateinit var skeletonBox: LinearLayout
     private lateinit var skeletonWave: WaveformView
@@ -83,6 +85,7 @@ class MainActivity : Activity() {
     private val nav = mutableListOf<Pair<Glyph,TextView>>()
     private val adapter = Songs()
     private var scanning = false
+    private var lastScanAt = 0L
     @Volatile private var coverLoads = 0
     @Volatile private var coverMs = 0L
     @Volatile private var coverMissing = 0
@@ -223,7 +226,12 @@ class MainActivity : Activity() {
             handler.postDelayed(step,60000)
         }
         else {
-            updateStates()
+            // states for active jobs only; full 1784-track recompute on
+            // main was a main_block source
+            val m = states.toMutableMap()
+            activeKeys.forEach { k -> originals.firstOrNull { it.key == k }
+                ?.let { m[k] = catalog.state(it, k) } }
+            states = m
             if (tab == 0) {
                 if (lookupFilter == null) adapter.notifyDataSetChanged() else render()
             }
@@ -336,7 +344,7 @@ class MainActivity : Activity() {
     private val observer = object: ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
             handler.removeCallbacks(update)
-            handler.postDelayed(update,2500)
+            handler.postDelayed(update,6000)
         }
     }
     private val tick = object: Runnable {
@@ -549,6 +557,11 @@ class MainActivity : Activity() {
     private fun scan(reset: Boolean = false, force: Boolean = false) {
         if (!hasAudio()) { requestAudioPermission(); return }
         if (scanning) { if (force || reset) rescan = true; return }
+        // observer/resume bursts: never full-scan more than once per 20s
+        // unless forced (pull/download/delete)
+        if (!force && !reset && tracks.isNotEmpty() &&
+            System.currentTimeMillis() - lastScanAt < 20_000) return
+        lastScanAt = System.currentTimeMillis()
         scanning = true
         if (reset) { likedOnly = false; filter = ""; lookupFilter = null }
         status()
@@ -1102,6 +1115,49 @@ class MainActivity : Activity() {
         miniBar = row().apply {
             background = box(panel,20); setPadding(dp(5),dp(9),dp(10),dp(9))
             setOnClickListener { open(true) }; visibility = View.GONE
+            // swipe left = next, swipe right = previous (same as player);
+            // tap still opens; play/next buttons are clickable children and
+            // consume their own touches before this listener ever sees them
+            var downX = 0f; var downY = 0f; var dragging = false; var swiping = false
+            setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = e.rawX; downY = e.rawY; dragging = false
+                        animate().cancel(); translationX = 0f; alpha = 1f; false
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = e.rawX - downX; val dy = e.rawY - downY
+                        if (!dragging && abs(dx) > dp(14) && abs(dx) > abs(dy) * 1.4f) dragging = true
+                        if (dragging) {
+                            translationX = dx * 0.82f
+                            alpha = 1f - (abs(dx) / width.coerceAtLeast(1)).coerceAtMost(0.45f)
+                            true
+                        } else false
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        val dx = e.rawX - downX
+                        if (dragging && e.actionMasked == MotionEvent.ACTION_UP && abs(dx) > dp(56) && !swiping) {
+                            swiping = true
+                            val dir = if (dx < 0) -1f else 1f
+                            animate().translationX(dir * width * 0.72f).alpha(0f).setDuration(150)
+                                .withEndAction {
+                                    send(if (dx < 0) "next" else "previous_track")
+                                    translationX = -dir * width * 0.45f
+                                    animate().translationX(0f).alpha(1f).setDuration(220)
+                                        .setInterpolator(android.view.animation.DecelerateInterpolator())
+                                        .withEndAction { swiping = false }.start()
+                                }.start()
+                            dragging = false; true
+                        } else if (dragging) {
+                            dragging = false
+                            animate().translationX(0f).alpha(1f).setDuration(190)
+                                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            }
         }
         miniArt = art(13); miniBar.put(miniArt,48,48); miniBar.space(12)
         miniTitle = label("",15,Color.WHITE,true); miniArtist = label("",12,muted)
@@ -1209,7 +1265,11 @@ class MainActivity : Activity() {
             !hasAudio() && tracks.isEmpty() -> "برای دسترسی به آهنگ‌ها پایین بکش"
             adapter.items.isEmpty() -> "هنوز آهنگی اینجا نیست"
             else -> {
-                val totals = states.values.groupingBy { it }.eachCount()
+                if (stateTotalsFor !== states) {
+                    stateTotals = states.values.groupingBy { it }.eachCount()
+                    stateTotalsFor = states
+                }
+                val totals = stateTotals
                 fun n(s: LookupState) = totals[s] ?: 0
                 val matched = n(LookupState.FOUND)+n(LookupState.BOTH)+n(LookupState.INDEX)
                 val estimates = n(LookupState.ARTIST)
@@ -1228,6 +1288,7 @@ class MainActivity : Activity() {
         handler.postDelayed({ renderQueued = false; if (!isDestroyed) render() }, 350)
     }
     private var lastTab = -1
+    private var chipSignature = ""
     private var lastItemClickAt = 0L
     private var shownErrorKey: String? = null
     private fun render(reset: Boolean = false) {
@@ -1243,7 +1304,11 @@ class MainActivity : Activity() {
         adapter.items = if (tab == 1) all else all.filter {
             (lookupFilter == null || states[it.key] == lookupFilter) && (!likedOnly || signals.isLiked(it.key)) && (filter.isEmpty() || it.tags.genre == filter)
         }
-        filters.removeAllViews()
+        val chipSig = "$tab|${all.size}|${genres.joinToString(",")}|$filter|$likedOnly|" +
+            "${lookupFilter?.name}|${catalog.minSeconds}|${catalog.enabled}|${catalog.usePersian}|" +
+            "${Telemetry.enabled()}|$feedError"
+        val rebuildChips = chipSig != chipSignature
+        if (rebuildChips) { chipSignature = chipSig; filters.removeAllViews() }
         fun chip(text: String, active: Boolean, click: () -> Unit) {
             val item = label(text,13,if(active) bg else Color.WHITE,true).apply {
                 setPadding(dp(16),0,dp(16),0); background = box(if(active) accent else panel,20)
@@ -1251,7 +1316,7 @@ class MainActivity : Activity() {
             }
             filters.put(item,-2,36); filters.space(8)
         }
-        if (tab == 0) {
+        if (rebuildChips && tab == 0) {
             chip("همه",!likedOnly && filter.isEmpty() && lookupFilter == null) { lookupFilter = null; filter = ""; likedOnly = false; render(true) }
             chip("محبوب‌ها",likedOnly) { likedOnly = true; filter = ""; render(true) }
             chip(lookupFilter?.label ?: "وضعیت",lookupFilter != null) { chooseStatus() }
@@ -1268,8 +1333,8 @@ class MainActivity : Activity() {
             genres.forEach { genre ->
                 chip(genre,genre == filter) { filter = genre; likedOnly = false; render(true) }
             }
-        } else {
-            if (feedError) chip("تلاش دوباره",false) { explore(true) }
+        } else if (rebuildChips && feedError) {
+            chip("تلاش دوباره",false) { explore(true) }
         }
         if (lastTab != tab || (tab == 0 && reset && filter.isEmpty())) {
             lastTab = tab
@@ -1636,9 +1701,11 @@ class MainActivity : Activity() {
             if (artCache[next.key + "@" + hiRes] == null)
                 loadArt(next, ImageView(this), false, hiRes)
         }
-        adapter.notifyDataSetChanged()
+        if (lastUiKey != t.key) { lastUiKey = t.key; adapter.notifyDataSetChanged() }
     }
     private var preloadedKey: String? = null
+    private var lastUiKey: String? = null
+    private var npBgBmpId = 0
     // byte-bounded cache (~32MB) instead of 48 full-size bitmaps
     private val artCache = object : android.util.LruCache<String,Bitmap>(32 * 1024) {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
@@ -1646,7 +1713,9 @@ class MainActivity : Activity() {
     private val missing = mutableSetOf<String>()
     private val coverInFlight = mutableSetOf<String>()
     private fun paintNpBackground(t: Track, bmp: Bitmap?) {
-        if (npBgKey == t.key && bmp == null) return
+        // same track + same bitmap: blur already painted, don't redo on io
+        if (npBgKey == t.key && (bmp == null || bmp.generationId == npBgBmpId)) return
+        if (bmp != null) npBgBmpId = bmp.generationId
         val source = bmp ?: Cover.placeholder(t.title, t.artist)
         io.execute {
             val blurred = Cover.blurred(source)

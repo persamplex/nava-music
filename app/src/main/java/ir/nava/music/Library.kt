@@ -75,12 +75,19 @@ object Library {
     /** Cheap change fingerprint so repeat scans (every resume / observer
         burst) skip the full 1700-track read when nothing changed. */
     fun fingerprint(context: Context): String = try {
+        // aggregate columns (COUNT(*)/MAX) are rejected by MediaStore on
+        // many devices -> fingerprint was "" and every resume/observer
+        // burst did a full scan (112 scans in logs). Two cheap queries:
+        val sel = "(is_music != 0 OR (is_alarm=0 AND is_ringtone=0 AND is_notification=0 AND is_podcast=0))"
+        var count = -1; var maxMod = 0L; var maxId = 0L
         context.contentResolver.query(Audio.EXTERNAL_CONTENT_URI,
-            arrayOf("COUNT(*)","MAX(date_modified)","MAX(date_added)","MAX(_id)"),
-            "(is_music != 0 OR (is_alarm=0 AND is_ringtone=0 AND is_notification=0 AND is_podcast=0))",
-            null, null)?.use { c ->
-            if (c.moveToFirst()) "${c.getLong(0)}:${c.getLong(1)}:${c.getLong(2)}:${c.getLong(3)}" else ""
-        } ?: ""
+            arrayOf(Audio._ID), sel, null, null)?.use { count = it.count }
+        context.contentResolver.query(Audio.EXTERNAL_CONTENT_URI,
+            arrayOf(Audio._ID, Audio.DATE_MODIFIED), sel, null,
+            "date_modified DESC, _id DESC")?.use { c ->
+            if (c.moveToFirst()) { maxId = c.getLong(0); maxMod = c.getLong(1) }
+        }
+        if (count >= 0) "$count:$maxMod:$maxId" else ""
     } catch (e: Exception) { "" }
     fun read(context: Context): List<Track> {
         val t0 = System.nanoTime()
