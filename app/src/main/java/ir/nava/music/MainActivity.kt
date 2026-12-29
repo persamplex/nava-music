@@ -62,11 +62,43 @@ class MainActivity : Activity() {
     private var nextSearch = 0L
     private val step = Runnable { searchNext() }
 
+    private var lookupFilter: LookupState? = null
+    private var searching: String? = null
+    private var states = emptyMap<String,LookupState>()
+    private fun updateStates() {
+        states = originals.associate { it.key to catalog.state(it,searching) }
+    }
+    private fun chooseStatus() {
+        val categories = LookupState.values().toList()
+        val totals = states.values.groupingBy { it }.eachCount()
+        val choices = listOf("همهٔ وضعیت‌ها") + categories.map { "${it.label}  ·  ${totals[it] ?: 0}" }
+        AlertDialog.Builder(this).setTitle("وضعیت دریافت اطلاعات")
+            .setSingleChoiceItems(choices.toTypedArray(),categories.indexOf(lookupFilter)+1) { dialog,index ->
+                lookupFilter = categories.getOrNull(index-1)
+                dialog.dismiss()
+                render(true)
+            }.setNegativeButton("بستن",null).show()
+    }
+    private fun chooseDuration() {
+        val values = listOf(0,20,30,60,90,120)
+        val labels = values.map { if(it == 0) "بدون محدودیت" else "بیشتر از $it ثانیه" }
+        AlertDialog.Builder(this).setTitle("مدت آهنگ برای جست‌وجوی آنلاین")
+            .setSingleChoiceItems(labels.toTypedArray(),values.indexOf(catalog.minSeconds)) { d,index ->
+                catalog.minSeconds = values[index]
+                d.dismiss()
+                updateStates(); render(true); searchNext()
+            }.setNegativeButton("بستن",null).show()
+    }
+    private fun removeLocal(items: List<Suggestion>): List<Suggestion> {
+        if (items.isEmpty()) return items
+        val known = KnownSongs(originals + tracks)
+        return items.filterNot { known.contains(it.track) }
+    }
     private fun onlineOptions() {
         AlertDialog.Builder(this).setTitle("تشخیص آنلاین سبک")
             .setMessage("برای پیدا کردن سبک، نام پاک‌سازی‌شدهٔ آهنگ‌ها به‌تدریج در Apple iTunes جست‌وجو می‌شود. فایل صوتی و مسیر آن ارسال نمی‌شود. از دکمهٔ «سبک آنلاین» می‌توانی جست‌وجو را متوقف کنی.")
-            .setPositiveButton("فعال کن") { _,_ -> catalog.enabled = true; render(); searchNext() }
-            .setNegativeButton("غیرفعال") { _,_ -> catalog.enabled = false; handler.removeCallbacks(step); render() }
+            .setPositiveButton("فعال کن") { _,_ -> catalog.enabled = true; updateStates(); render(); searchNext() }
+            .setNegativeButton("غیرفعال") { _,_ -> catalog.enabled = false; handler.removeCallbacks(step); updateStates(); render() }
             .setOnCancelListener { if (!catalog.asked) catalog.enabled = false }.show()
     }
 
@@ -78,10 +110,16 @@ class MainActivity : Activity() {
         val song = originals.firstOrNull { it.key == PlayerService.current?.key && catalog.pending(it) }
             ?: originals.firstOrNull(catalog::pending) ?: return
         busy = true
+        searching = song.key
+        states = states + (song.key to LookupState.SEARCHING)
+        if (tab == 0) {
+            if (lookupFilter == null) adapter.notifyDataSetChanged() else render()
+        }
         io.execute {
             val delay = catalog.lookup(song)
             handler.post {
                 busy = false
+                searching = null
                 if (isDestroyed) return@post
                 nextSearch = SystemClock.elapsedRealtime() + delay
                 val i = originals.indexOf(song)
@@ -89,11 +127,11 @@ class MainActivity : Activity() {
                     val updated = catalog.cached(song)
                     if (updated != tracks[i]) {
                         tracks = tracks.toMutableList().apply { set(i,updated) }
-                        if (tab == 0) render()
+                        suggestions = removeLocal(suggestions)
                         if (PlayerService.current?.key == updated.key) refreshPlayerUi()
                     }
                 }
-                searchNext()
+                updateStates(); render(); searchNext()
             }
         }
     }
@@ -205,7 +243,7 @@ class MainActivity : Activity() {
         if (!hasAudio()) { requestAudioPermission(); return }
         if (scanning) { rescan = true; return }
         scanning = true
-        if (reset) { likedOnly = false; filter = "" }
+        if (reset) { likedOnly = false; filter = ""; lookupFilter = null }
         status()
         io.execute {
             val result = runCatching { Library.read(this) }
@@ -215,10 +253,12 @@ class MainActivity : Activity() {
                 result.onSuccess {
                     originals = it
                     tracks = it.map(catalog::cached)
+                    updateStates()
+                    suggestions = removeLocal(suggestions)
                     if (visible && it.isNotEmpty() && !catalog.asked) onlineOptions()
                     searchNext()
                 }.onFailure { toast("خواندن آهنگ‌ها ممکن نشد") }
-                if (tab == 0) render(reset)
+                render(reset && tab == 0)
                 if (rescan) { rescan = false; scan() }
             }
         }
@@ -227,13 +267,15 @@ class MainActivity : Activity() {
         if (fetching) return
         fetching = true
         status()
-        val snapshot = if (catalog.enabled) tracks else emptyList()
+        val snapshot = tracks
+        val known = originals + snapshot
+        val profileTracks = if (catalog.enabled) snapshot else emptyList()
         io.execute {
-            val items = runCatching { Explore.fetch(buildProfile(snapshot,signals),snapshot,signals) }.getOrDefault(emptyList())
+            val items = runCatching { Explore.fetch(buildProfile(profileTracks,signals),known,signals) }.getOrDefault(emptyList())
             handler.post {
                 if (isDestroyed) return@post
                 fetching = false
-                if (items.isNotEmpty()) suggestions = items else toast("پیشنهاد تازه‌ای پیدا نشد")
+                if (items.isNotEmpty()) suggestions = removeLocal(items) else toast("پیشنهاد تازه‌ای پیدا نشد")
                 if (tab == 1) render(true)
             }
         }
@@ -376,9 +418,10 @@ class MainActivity : Activity() {
             scanning -> "در حال بررسی آهنگ‌ها…"
             !hasAudio() && tracks.isEmpty() -> "برای دسترسی به آهنگ‌ها پایین بکش"
             adapter.items.isEmpty() -> "هنوز آهنگی اینجا نیست"
-            else -> "${adapter.items.size} آهنگ  ·  تازه‌ترین‌ها"
+            else -> "${adapter.items.size} آهنگ  ·  ${states.values.count { it == LookupState.FOUND }} دریافت‌شده"
         }
     }
+    private var lastTab = -1
     private fun render(reset: Boolean = false) {
         heading.text = if (tab == 0) "کتابخانه" else "برای تو"
         nav.forEachIndexed { index, (g,t) ->
@@ -390,7 +433,7 @@ class MainActivity : Activity() {
         val chosen = if (tab == 0) filter else ""
         if (tab == 0 && chosen !in genres) filter = ""
         adapter.items = if (tab == 1) all else all.filter {
-            (!likedOnly || signals.isLiked(it.key)) && (filter.isEmpty() || it.tags.genre == filter)
+            (lookupFilter == null || states[it.key] == lookupFilter) && (!likedOnly || signals.isLiked(it.key)) && (filter.isEmpty() || it.tags.genre == filter)
         }
         filters.removeAllViews()
         fun chip(text: String, active: Boolean, click: () -> Unit) {
@@ -401,15 +444,22 @@ class MainActivity : Activity() {
             filters.put(item,-2,36); filters.space(8)
         }
         if (tab == 0) {
-            chip("همه",!likedOnly && filter.isEmpty()) { filter = ""; likedOnly = false; render(true) }
+            chip("همه",!likedOnly && filter.isEmpty() && lookupFilter == null) { lookupFilter = null; filter = ""; likedOnly = false; render(true) }
             chip("محبوب‌ها",likedOnly) { likedOnly = true; filter = ""; render(true) }
-            chip("سبک آنلاین",catalog.enabled) { onlineOptions() }
+            chip(lookupFilter?.label ?: "وضعیت",lookupFilter != null) { chooseStatus() }
+            chip(if (catalog.minSeconds == 0) "هر مدت" else "بیش از ${catalog.minSeconds} ثانیه",false) { chooseDuration() }
+            chip(if (catalog.enabled) "آنلاین روشن" else "آنلاین خاموش",false) { onlineOptions() }
             genres.forEach { genre ->
                 chip(genre,genre == filter) { filter = genre; likedOnly = false; render(true) }
             }
         } else {
             chip("تازه‌سازی",false) { explore() }
             filters.put(label("پیش‌نمایش کوتاه آهنگ‌ها",13,muted))
+        }
+        if (lastTab != tab || (reset && filter.isEmpty())) {
+            lastTab = tab
+            val scroller = filters.parent as HorizontalScrollView
+            scroller.post { scroller.scrollTo(filters.width,0) }
         }
         status()
         adapter.notifyDataSetChanged()
@@ -431,6 +481,7 @@ class MainActivity : Activity() {
         val title = label("",16,Color.WHITE,true)
         val artist = label("",13,muted)
         val time = label("",12,muted)
+        val lookup = label("",10,muted)
         val like = icon("heart","محبوب‌ها")
         val download = icon("download","دانلود",accent)
         val close = icon("close","حذف پیشنهاد",muted,18)
@@ -439,7 +490,7 @@ class MainActivity : Activity() {
             setPadding(dp(8),dp(10),dp(18),dp(10))
             put(cover,56,56); space(12)
             put(row(true).apply { put(title,-1); space(3); put(artist,-1) },0,-2,1f)
-            space(6); put(time); put(download,44,48); put(like,46,48); put(close,40,48)
+            space(6); put(row(true).apply { gravity = Gravity.CENTER; put(time); put(lookup) }); put(download,44,48); put(like,46,48); put(close,40,48)
         }
     }
     private inner class Songs : BaseAdapter() {
@@ -455,6 +506,14 @@ class MainActivity : Activity() {
             r.title.setTextColor(if(active) accent else Color.WHITE)
             r.artist.text = (if (t.isPreview && resources.configuration.screenWidthDp < 360) listOf(t.artist) else listOf(t.artist,t.tags.genre)).distinct().filter { it != "نامشخص" }.joinToString("  ·  ").ifBlank { "هنرمند نامشخص" }
             r.time.text = if(t.isPreview || t.durationMs<=0) "" else clock(t.durationMs)
+            val state = states[t.key]
+            r.lookup.visibility = if (t.isPreview || state == null) View.GONE else View.VISIBLE
+            r.lookup.text = state?.label
+            r.lookup.setTextColor(when(state) {
+                LookupState.FOUND -> Color.rgb(115,222,177)
+                LookupState.SEARCHING -> accent
+                else -> muted
+            })
             r.download.visibility = if(t.isPreview) View.VISIBLE else View.GONE
             r.close.visibility = r.download.visibility
             r.download.contentDescription = "دانلود " + t.title
@@ -613,6 +672,35 @@ class MainActivity : Activity() {
         sheet.put(controls,-1,106)
         return sheet
     }
+    private var startX = 0f
+    private var startY = 0f
+    private var raisePlayer = false
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            startX = e.rawX; startY = e.rawY
+            val point = IntArray(2)
+            miniBar.getLocationOnScreen(point)
+            raisePlayer = nowPlaying.visibility != View.VISIBLE && miniBar.isShown &&
+                PlayerService.current != null && startY >= point[1]
+        }
+        if (raisePlayer) {
+            val dy = startY - e.rawY
+            if (e.pointerCount > 1 || e.actionMasked == MotionEvent.ACTION_CANCEL) raisePlayer = false
+            else if (e.actionMasked == MotionEvent.ACTION_UP) {
+                raisePlayer = false
+                if (dy > dp(46) && dy > abs(e.rawX-startX) && PlayerService.current != null) {
+                    val cancel = MotionEvent.obtain(e)
+                    cancel.action = MotionEvent.ACTION_CANCEL
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                    open(true)
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(e)
+    }
+
     private fun open(show: Boolean) {
         nowPlaying.animate().cancel()
         if (show) {

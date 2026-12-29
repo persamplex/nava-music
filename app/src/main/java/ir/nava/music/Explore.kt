@@ -37,7 +37,7 @@ object Explore {
         profile.artists.take(3).forEach { terms.add(it.first) }
         profile.genres.firstOrNull()?.let { KB.similarArtists(it.first).take(6).forEach { a -> terms.add(a) } }
         if (terms.isEmpty()) terms.addAll(listOf("Persian rap", "Amin Tijay", "Mohsen Chavoshi"))
-        val knownKeys = known.map { "${it.artist.lowercase()}|${it.title.lowercase()}" }.toSet()
+        val library = KnownSongs(known)
         val topGenre = profile.genres.firstOrNull()?.first
         val topMood = profile.moods.firstOrNull()?.first
         val topStyle = profile.styles.firstOrNull()?.first
@@ -46,7 +46,7 @@ object Explore {
             val found = try { search(term) } catch (e: Exception) { emptyList() }
             for (t in found) {
                 val k = "${t.artist.lowercase()}|${t.title.lowercase()}"
-                if (k in knownKeys || k in seen || signals.isDismissed(t.key)) continue
+                if (library.contains(t) || k in seen || signals.isDismissed(t.key)) continue
                 seen.add(k)
                 val tags = t.tags
                 var score = 0.0

@@ -6,14 +6,18 @@ import android.provider.MediaStore.Audio.Media as Audio
 
 object Library {
     private val spam = Regex("""(?i)(?:https?://|www\.|@)[^\s\])]+|[\p{L}\d-]+(?:\.[\p{L}\d-]+)*\.(?:com|ir|net|org|io|co|me|biz|info|music|xyz|cc|site|download|pro|vip|us|in|top|tv|de|ru)\b[^\s\])]*|\b(?:128|192|256|320)\s*(?:kbps|k)\b""")
+    private val suffix = Regex("""(?i)(?:[\s|–—-]+(?:128|192|256|320|upmusics?|musics?[- ]?fa|musicdel|musicday|nex1music|rozmusic|downloadmusic|melovaz|musico))+$""")
     fun names(filename: String): Pair<String,String> {
         val clean = filename.replace(Regex("""(?i)\.(mp3|wav|flac|m4a|ogg|opus|aac|wma|amr)$"""),"")
             .replace('_',' ').replace(Regex("""^\d{13}-"""),"")
             .replace(spam," ").replace(Regex("""\[\s*]|\(\s*\)""")," ")
             .replace(Regex("""^(?:0\d[. -]+|\d{1,2}[.]\s+)(?=\p{L})"""),"")
             .replace(Regex("""\s+""")," ").trim(' ','-','|','–','—')
+            .replace(suffix,"").replace(Regex("""(?i)^ahang[- ]+jadid[- ]+"""),"")
         val parts = clean.split(Regex("""\s*[-–—|]\s+|\s+[-–—|]\s*"""),limit=2)
-        return (if (parts.size == 2) parts.first() else "نامشخص") to parts.last().ifBlank { "نامشخص" }
+        val split = if (parts.size == 1 && clean.count { it == '-' } == 1) clean.split('-') else parts
+        val artist = if (split.size == 2) split.first().trim().ifBlank { "نامشخص" } else "نامشخص"
+        return artist to split.last().replace('-', ' ').trim().ifBlank { "نامشخص" }
     }
     fun read(context: Context): List<Track> {
         val uri = Audio.EXTERNAL_CONTENT_URI
