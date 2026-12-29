@@ -135,8 +135,12 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("وضعیت دریافت اطلاعات")
             .setSingleChoiceItems(choices.toTypedArray(),categories.indexOf(lookupFilter)+1) { dialog,index ->
                 lookupFilter = categories.getOrNull(index-1)
+                filter = ""; likedOnly = false; tab = 0
                 dialog.dismiss()
+                refreshSettings()
+                closeSettings()
                 render(true)
+                lookupFilter?.let { toast("فیلتر وضعیت: " + it.label) }
             }.setNegativeButton("بستن",null).show()
     }
     private fun chooseDuration() {
@@ -147,7 +151,7 @@ class MainActivity : Activity() {
                 catalog.minSeconds = values[index]
                 rebuildBatches()
                 d.dismiss()
-                updateStates(); render(true); searchNext()
+                updateStates(); render(true); searchNext(); refreshSettings()
             }.setNegativeButton("بستن",null).show()
     }
     private fun removeLocal(items: List<Suggestion>): List<Suggestion> {
@@ -162,6 +166,7 @@ class MainActivity : Activity() {
             updateStates()
             render()
             searchNext()
+            refreshSettings()
         }
         AlertDialog.Builder(this).setTitle("منابع تشخیص سبک")
             .setMessage("نام پاک‌شدهٔ آهنگ و خواننده در iTunes جست‌وجو می‌شود. در حالت ترکیبی، عنوان‌های پیدا نشده در music.saow.dpdns.org هم بررسی می‌شوند. فایل صوتی و مسیر آن ارسال نمی‌شود. «سبک هنرمند» تخمینی است. «فارسی + هنرمند» یعنی نام آهنگ در فهرست فارسی پیدا شده و سبک از هنرمند گرفته شده است.")
@@ -1176,7 +1181,7 @@ class MainActivity : Activity() {
         playlistRow = row().apply { setPadding(dp(16), dp(2), dp(16), dp(10)) }
         exploreBox.put(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(playlistRow)
-        }, -1, 168)
+        }, -1, 92)
     }
     private fun refreshExploreBox() {
         if (!::exploreBox.isInitialized) return
@@ -1196,7 +1201,7 @@ class MainActivity : Activity() {
             val card = FrameLayout(this).apply {
                 background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
                     intArrayOf(light, phase.color, Color.rgb(12,12,18))).apply {
-                    cornerRadius = dp(26).toFloat()
+                    cornerRadius = dp(18).toFloat()
                     setStroke(dp(if (phase.name == activePhase) 2 else 1),
                         if (phase.name == activePhase) accent else Color.argb(70,255,255,255))
                 }
@@ -1206,32 +1211,27 @@ class MainActivity : Activity() {
                         .withEndAction { scaleX = 1f; scaleY = 1f; openPhase(phase) }.start()
                 }
             }
-            // big translucent wave watermark
-            card.addView(icon("wave","",Color.argb(90,255,255,255),86).apply {
-                translationX = -dp(18).toFloat(); translationY = dp(52).toFloat()
-            }, FrameLayout.LayoutParams(dp(110), dp(110), Gravity.BOTTOM or Gravity.START))
-            val body = row(true).apply { setPadding(dp(18), dp(16), dp(18), dp(14)) }
-            val top = row()
-            top.put(label("∞ بی‌نهایت", 11, Color.WHITE, true).apply {
-                setPadding(dp(10), dp(3), dp(10), dp(3))
-                background = box(Color.argb(70,0,0,0), 14)
-            }, -2, 24)
-            top.put(View(this), 0, 1, 1f)
-            top.put(icon("play","پخش",Color.WHITE,18), 34, 34)
-            body.put(top, -1)
-            body.put(View(this), -1, 0, 1f)
-            body.put(label(phase.name, 21, Color.WHITE, true), -1)
-            body.put(label(phase.desc, 12, Color.argb(220,255,255,255)).apply {
-                maxLines = 2
-            }, -1)
-            body.space(6)
-            body.put(label(phase.seeds.take(3).joinToString(" · "), 11,
-                Color.argb(190,255,255,255)), -1)
+            // Compact mini-card: meaningful color and play affordance remain,
+            // but keep most of Explore's vertical space available for songs.
+            card.contentDescription = phase.name + "، " + phase.desc + "، پخش بی‌نهایت"
+            card.addView(icon("wave","",Color.argb(55,255,255,255),58).apply {
+                translationX = -dp(8).toFloat(); translationY = dp(29).toFloat()
+            }, FrameLayout.LayoutParams(dp(70), dp(70), Gravity.BOTTOM or Gravity.START))
+            val body = row().apply { setPadding(dp(12), dp(8), dp(12), dp(8)) }
+            val copy = row(true)
+            copy.put(label(phase.name, 15, Color.WHITE, true).apply { maxLines = 2 }, -1)
+            copy.space(3)
+            copy.put(label("∞ بی‌نهایت · " + phase.desc, 10, Color.argb(225,255,255,255)), -1)
+            body.put(copy, 0, -2, 1f)
+            body.space(5)
+            body.put(icon("play","",Color.WHITE,18).apply {
+                background = box(Color.argb(55,0,0,0), 14)
+            }, 30, 30)
             card.addView(body, FrameLayout.LayoutParams(-1, -1))
             card.alpha = 0f; card.translationY = dp(18).toFloat()
             card.animate().alpha(1f).translationY(0f).setStartDelay(index * 70L)
                 .setDuration(320).start()
-            playlistRow.put(card, 212, 152); playlistRow.space(12)
+            playlistRow.put(card, 184, 78); playlistRow.space(8)
         }
     }
     private fun scheduleMore() {
@@ -1363,7 +1363,7 @@ class MainActivity : Activity() {
         head.put(label("بستن ✕",14,accent,true).apply {
             setPadding(dp(10),dp(8),dp(10),dp(8)); setOnClickListener { closeSettings() } })
         col.put(head,-1); col.space(18)
-        val logRow = toggleRow("ارسال لاگ","روشن باشد لاگ رفتار اپ برای بهتر شدن آپدیت‌ها فرستاده می‌شود",
+        val logRow = toggleRow("ارسال لاگ","فقط رفتار اکسپلور، سلیقه و خطاها برای بهتر شدن آپدیت‌ها فرستاده می‌شود؛ فایل صوتی یا مسیر آن ارسال نمی‌شود.",
             { Telemetry.enabled() }) { on -> Telemetry.setEnabled(on); render() }
         col.put(logRow,-1); col.space(10)
         val hpRow = toggleRow("مکث با قطع هدفون","هدفون سیمی یا بلوتوثی جدا شود آهنگ فوری مکث می‌کند",
@@ -1381,7 +1381,19 @@ class MainActivity : Activity() {
             val q = (profilePrefs().getInt("coverQuality",1) + 1) % 3
             profilePrefs().edit().putInt("coverQuality",q).apply()
             (coverRow.getChildAt(0) as TextView).text = coverText(); toast("کیفیت کاور عوض شد") }
-        col.put(coverRow,-1); col.space(10)
+        col.put(coverRow,-1); col.space(18)
+        col.put(label("بررسی کتابخانه",16,Color.WHITE,true),-1); col.space(8)
+        fun statusText() = "فیلتر وضعیت: " + (lookupFilter?.label ?: "همه")
+        fun durationText() = "مدت آهنگ: " + if (catalog.minSeconds == 0) "بدون محدودیت"
+            else "بیش از " + faNum(catalog.minSeconds) + " ثانیه"
+        fun sourceText() = "منبع تشخیص سبک: " + if (!catalog.enabled) "خاموش"
+            else if (catalog.usePersian) "ترکیبی" else "فقط اپل"
+        val lookupRow = actionRow(statusText(),"نمایش وضعیت دریافت اطلاعات در کتابخانه") { chooseStatus() }
+        col.put(lookupRow,-1); col.space(10)
+        val durationRow = actionRow(durationText(),"حداقل مدت برای بررسی آنلاین آهنگ") { chooseDuration() }
+        col.put(durationRow,-1); col.space(10)
+        val sourceRow = actionRow(sourceText(),"مدیریت منابع آنلاین و انتخاب خاموش یا روشن") { onlineOptions() }
+        col.put(sourceRow,-1); col.space(18)
         col.put(actionRow("پخش‌کننده پیش‌فرض آهنگ",
             "اندروید دسته جدا برای موسیقی ندارد؛ یک فایل MP3 را در فایل‌منیجر باز کن و نوا را با «همیشه» انتخاب کن. این دکمه تنظیمات «باز کردن به‌صورت پیش‌فرض» نوا را باز می‌کند.") {
             val opened = runCatching { startActivity(Intent(
@@ -1401,6 +1413,9 @@ class MainActivity : Activity() {
             (hpRow.tag as Switch).isChecked = profilePrefs().getBoolean("headphonePause",true)
             (syncRow.tag as Switch).isChecked = Sync.enabled(this)
             (coverRow.getChildAt(0) as TextView).text = coverText()
+            (lookupRow.getChildAt(0) as TextView).text = statusText()
+            (durationRow.getChildAt(0) as TextView).text = durationText()
+            (sourceRow.getChildAt(0) as TextView).text = sourceText()
         }
         return wrap
     }
@@ -1928,40 +1943,39 @@ class MainActivity : Activity() {
         }
         val all = if (tab == 0) tracks else if (Updater.updateRequired) emptyList()
             else suggestions.map { it.track }
-        val genres = all.groupingBy { it.tags.genre }.eachCount().entries.sortedByDescending { it.value }.map { it.key }
-        val chosen = if (tab == 0) filter else ""
-        if (tab == 0 && chosen !in genres) filter = ""
+        val facets = if (tab == 0) LibraryFilters.choices(all.map { it.tags }, filter) else emptyList()
+        val chosen = facets.firstOrNull { it.key == filter }
+        if (tab == 0 && chosen == null) filter = ""
         adapter.items = if (tab == 1) all else all.filter {
-            (lookupFilter == null || states[it.key] == lookupFilter) && (!likedOnly || signals.isLiked(it.key)) && (filter.isEmpty() || it.tags.genre == filter)
+            (lookupFilter == null || states[it.key] == lookupFilter) &&
+                (!likedOnly || signals.isLiked(it.key)) && (chosen == null || chosen.matches(it.tags))
         }
-        val chipSig = "$tab|${all.size}|${genres.joinToString(",")}|$filter|$likedOnly|" +
-            "${lookupFilter?.name}|${catalog.minSeconds}|${catalog.enabled}|${catalog.usePersian}|" +
-            "${Telemetry.enabled()}|$feedError"
+        val chipSig = "$tab|${facets.joinToString(",") { it.key }}|$filter|$likedOnly|" +
+            "${lookupFilter?.name}|$feedError"
         val rebuildChips = chipSig != chipSignature
         if (rebuildChips) { chipSignature = chipSig; filters.removeAllViews() }
         fun chip(text: String, active: Boolean, click: () -> Unit) {
             val item = label(text,13,if(active) bg else Color.WHITE,true).apply {
-                setPadding(dp(16),0,dp(16),0); background = box(if(active) accent else panel,20)
+                setPadding(dp(14),0,dp(14),0); background = box(if(active) accent else panel,20)
+                isSelected = active
+                contentDescription = if (active) "$text، انتخاب‌شده" else text
                 setOnClickListener { click() }
             }
             filters.put(item,-2,36); filters.space(8)
         }
         if (rebuildChips && tab == 0) {
-            chip("همه",!likedOnly && filter.isEmpty() && lookupFilter == null) { lookupFilter = null; filter = ""; likedOnly = false; render(true) }
-            chip("محبوب‌ها",likedOnly) { likedOnly = true; filter = ""; render(true) }
-            chip(lookupFilter?.label ?: "وضعیت",lookupFilter != null) { chooseStatus() }
-            chip(if (catalog.minSeconds == 0) "هر مدت" else "بیش از ${catalog.minSeconds} ثانیه",false) { chooseDuration() }
-            chip(if (!catalog.enabled) "آنلاین خاموش" else if (catalog.usePersian) "آنلاین ترکیبی" else "فقط اپل",false) { onlineOptions() }
-            chip(if (Telemetry.enabled()) "لاگ زنده روشن" else "لاگ زنده خاموش", Telemetry.enabled()) {
-                val on = !Telemetry.enabled()
-                AlertDialog.Builder(this).setTitle("لاگ زنده نوا")
-                    .setMessage(if (on) "روشن می‌شود: فقط رفتار اکسپلور و سلیقه و خطاها برای بهتر شدن آپدیت‌ها به سرور خودت فرستاده می‌شود؛ مسیر فایل و محتوای آهنگ ارسال نمی‌شود."
-                        else "خاموش می‌شود و لاگ‌های ارسال‌نشده پاک می‌شوند.")
-                    .setPositiveButton(if (on) "روشن کن" else "خاموش کن") { _,_ -> Telemetry.setEnabled(on); render() }
-                    .setNegativeButton("لغو", null).show()
+            chip("همه",!likedOnly && filter.isEmpty() && lookupFilter == null) {
+                lookupFilter = null; filter = ""; likedOnly = false; render(true)
             }
-            genres.forEach { genre ->
-                chip(genre,genre == filter) { filter = genre; likedOnly = false; render(true) }
+            chip("محبوب‌ها",likedOnly) {
+                lookupFilter = null; filter = ""; likedOnly = !likedOnly; render(true)
+            }
+            facets.forEach { facet ->
+                chip(facet.title,facet.key == filter) {
+                    lookupFilter = null
+                    filter = if (filter == facet.key) "" else facet.key
+                    likedOnly = false; render(true)
+                }
             }
         } else if (rebuildChips && feedError) {
             chip("تلاش دوباره",false) { explore(true) }
