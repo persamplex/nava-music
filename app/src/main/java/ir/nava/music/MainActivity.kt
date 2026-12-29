@@ -57,21 +57,18 @@ class MainActivity : Activity() {
     private var seeking = false
     private val catalog by lazy { GenreSearch(applicationContext) }
     private var originals = emptyList<Track>()
-    private var visible = false
-    private var busy = false
-    private var nextSearch = 0L
+    @Volatile private var visible = false
     private val step = Runnable { searchNext() }
 
     private var lookupFilter: LookupState? = null
-    private var searching: String? = null
     private var states = emptyMap<String,LookupState>()
     private fun updateStates() {
-        states = originals.associate { it.key to catalog.state(it,searching) }
+        states = originals.associate { it.key to catalog.state(it,if (it.key in activeKeys) it.key else null) }
     }
     private fun chooseStatus() {
         val categories = LookupState.values().toList()
         val totals = states.values.groupingBy { it }.eachCount()
-        val choices = listOf("همهٔ وضعیت‌ها") + categories.map { "${it.label}  ·  ${totals[it] ?: 0}" }
+        val choices = listOf("همهٔ وضعیت‌ها  ·  ${tracks.size}") + categories.map { "${it.label}  ·  ${totals[it] ?: 0}" }
         AlertDialog.Builder(this).setTitle("وضعیت دریافت اطلاعات")
             .setSingleChoiceItems(choices.toTypedArray(),categories.indexOf(lookupFilter)+1) { dialog,index ->
                 lookupFilter = categories.getOrNull(index-1)
@@ -85,6 +82,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("مدت آهنگ برای جست‌وجوی آنلاین")
             .setSingleChoiceItems(labels.toTypedArray(),values.indexOf(catalog.minSeconds)) { d,index ->
                 catalog.minSeconds = values[index]
+                rebuildBatches()
                 d.dismiss()
                 updateStates(); render(true); searchNext()
             }.setNegativeButton("بستن",null).show()
@@ -110,36 +108,67 @@ class MainActivity : Activity() {
             .setOnCancelListener { choose(catalog.enabled,false) }.show()
     }
 
+    private val lookupPool = Executors.newFixedThreadPool(3)
+    private val activeKeys = mutableSetOf<String>()
+    private val activeArtists = mutableSetOf<String>()
+    private var batches = emptyList<List<Track>>()
+    private fun rebuildBatches() {
+        batches = originals.filter { catalog.pending(it) && catalog.batchDue(it.artist) }
+            .groupBy { it.artist }.values.filter { it.size >= 3 }.sortedByDescending { it.size }
+    }
     private fun searchNext() {
         handler.removeCallbacks(step)
-        if (!visible || busy || !catalog.asked || !catalog.enabled || !hasAudio()) return
-        val wait = nextSearch - SystemClock.elapsedRealtime()
-        if (wait > 0) { handler.postDelayed(step,wait); return }
-        val song = originals.firstOrNull { it.key == PlayerService.current?.key && catalog.pending(it) }
-            ?: originals.firstOrNull(catalog::pending) ?: return
-        busy = true
-        searching = song.key
-        states = states + (song.key to LookupState.SEARCHING)
-        if (tab == 0) {
-            if (lookupFilter == null) adapter.notifyDataSetChanged() else render()
-        }
-        io.execute {
-            val delay = catalog.lookup(song)
-            handler.post {
-                busy = false
-                searching = null
-                if (isDestroyed) return@post
-                nextSearch = SystemClock.elapsedRealtime() + delay
-                val i = originals.indexOf(song)
-                if (i >= 0) {
-                    val updated = catalog.cached(song)
-                    if (updated != tracks[i]) {
-                        tracks = tracks.toMutableList().apply { set(i,updated) }
-                        suggestions = removeLocal(suggestions)
-                        if (PlayerService.current?.key == updated.key) refreshPlayerUi()
+        if (!visible || !catalog.asked || !catalog.enabled || !hasAudio()) return
+        val current = PlayerService.current?.key
+        fun available(t: Track) = t.key !in activeKeys && t.artist !in activeArtists && catalog.pending(t)
+        while (activeArtists.size < 3) {
+            val playing = originals.firstOrNull { it.key == current && available(it) }
+            val group = if (playing == null) batches.firstOrNull {
+                it.first().artist !in activeArtists && catalog.batchDue(it.first().artist) && it.any(::available)
+            } else null
+            val first = playing ?: group?.firstOrNull(::available) ?: originals.firstOrNull(::available) ?: break
+            val jobs = group?.filter(::available) ?: listOf(first)
+            activeArtists.add(first.artist)
+            activeKeys.addAll(jobs.map { it.key })
+            lookupPool.execute {
+                try {
+                    if (visible && catalog.enabled && catalog.pending(first)) {
+                        if (group != null) catalog.batch(jobs) else catalog.lookup(first)
+                    }
+                } finally {
+                    handler.post {
+                        if (!isDestroyed) {
+                            activeArtists.remove(first.artist)
+                            activeKeys.removeAll(jobs.map { it.key }.toSet())
+                            val changes = jobs.associateBy { it.key }
+                            var changed = false
+                            val revised = tracks.mapIndexed { i, previous ->
+                                val raw = changes[previous.key]
+                                if (raw != null && originals.getOrNull(i) == raw) {
+                                    val updated = catalog.cached(raw)
+                                    if (updated != previous) changed = true
+                                    updated
+                                } else previous
+                            }
+                            if (changed) {
+                                tracks = revised
+                                suggestions = removeLocal(suggestions)
+                                if (PlayerService.current?.key in changes.keys) refreshPlayerUi()
+                            }
+                            searchNext()
+                            updateStates()
+                            if (changed || lookupFilter != null) render()
+                            else { status(); adapter.notifyDataSetChanged() }
+                        }
                     }
                 }
-                updateStates(); render(); searchNext()
+            }
+        }
+        if (activeArtists.isEmpty()) handler.postDelayed(step,60000)
+        else {
+            updateStates()
+            if (tab == 0) {
+                if (lookupFilter == null) adapter.notifyDataSetChanged() else render()
             }
         }
     }
@@ -216,6 +245,7 @@ class MainActivity : Activity() {
         unregisterReceiver(downloads)
         if (observing) contentResolver.unregisterContentObserver(observer)
         handler.removeCallbacksAndMessages(null)
+        lookupPool.shutdownNow()
         io.shutdownNow()
         super.onDestroy()
     }
@@ -260,6 +290,7 @@ class MainActivity : Activity() {
                 scanning = false
                 result.onSuccess {
                     originals = it
+                    rebuildBatches()
                     tracks = it.map(catalog::cached)
                     updateStates()
                     suggestions = removeLocal(suggestions)
@@ -279,7 +310,16 @@ class MainActivity : Activity() {
         val known = originals + snapshot
         val profileTracks = if (catalog.enabled) snapshot else emptyList()
         io.execute {
-            val items = runCatching { Explore.fetch(buildProfile(profileTracks,signals),known,signals) }.getOrDefault(emptyList())
+            val items = runCatching {
+                Explore.fetch(buildProfile(profileTracks,signals),known,signals) { partial ->
+                    handler.post {
+                        if (!isDestroyed && suggestions.isEmpty()) {
+                            suggestions = removeLocal(partial)
+                            if (tab == 1) render()
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
             handler.post {
                 if (isDestroyed) return@post
                 fetching = false
@@ -426,7 +466,16 @@ class MainActivity : Activity() {
             scanning -> "در حال بررسی آهنگ‌ها…"
             !hasAudio() && tracks.isEmpty() -> "برای دسترسی به آهنگ‌ها پایین بکش"
             adapter.items.isEmpty() -> "هنوز آهنگی اینجا نیست"
-            else -> "${adapter.items.size} آهنگ  ·  ${states.values.count { it == LookupState.FOUND || it == LookupState.BOTH || it == LookupState.INDEX }} دریافت‌شده"
+            else -> {
+                val totals = states.values.groupingBy { it }.eachCount()
+                fun n(s: LookupState) = totals[s] ?: 0
+                val matched = n(LookupState.FOUND)+n(LookupState.BOTH)+n(LookupState.INDEX)
+                val estimates = n(LookupState.ARTIST)
+                val done = matched + estimates + n(LookupState.MISS)
+                val total = done + n(LookupState.WAITING)+n(LookupState.SEARCHING)+n(LookupState.ERROR)
+                if (catalog.enabled && total > 0) "بررسی $done از $total  ·  قطعه $matched  ·  هنرمند $estimates"
+                else "${adapter.items.size} آهنگ  ·  $matched دریافت‌شده"
+            }
         }
     }
     private var lastTab = -1

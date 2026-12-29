@@ -12,10 +12,14 @@ object Explore {
         val entity = if (artistsOnly) "musicArtist" else "song"
         val url = "https://itunes.apple.com/search?media=music&entity=$entity&limit=$limit&term=" +
             URLEncoder.encode(term, "UTF-8")
+        LookupPacer.apple.acquire(!metadataOnly)
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 12000; conn.readTimeout = 12000
-        conn.setRequestProperty("User-Agent", "Nava/1.8")
-        val text = try { conn.inputStream.bufferedReader().use { it.readText() } } finally { conn.disconnect() }
+        conn.setRequestProperty("User-Agent", "Nava/1.9")
+        val text = try {
+            if (conn.responseCode == 429) LookupPacer.apple.throttle(conn.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L)
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally { conn.disconnect() }
         val results = JSONObject(text).optJSONArray("results") ?: return emptyList()
         val out = mutableListOf<Track>()
         for (i in 0 until results.length()) {
@@ -33,7 +37,7 @@ object Explore {
         return out
     }
 
-    fun fetch(profile: Profile, known: List<Track>, signals: Signals): List<Suggestion> {
+    fun fetch(profile: Profile, known: List<Track>, signals: Signals, partial: (List<Suggestion>) -> Unit = {}): List<Suggestion> {
         val terms = linkedSetOf<String>()
         profile.artists.take(3).forEach { terms.add(it.first) }
         profile.genres.firstOrNull()?.let { KB.similarArtists(it.first).take(6).forEach { a -> terms.add(a) } }
@@ -64,7 +68,12 @@ object Explore {
                 }
                 out.add(Suggestion(t, reason, score))
             }
+            if (out.isNotEmpty()) partial(rank(out))
+            if (out.size >= 45 && out.distinctBy { it.track.artist }.size >= 12) break
         }
+        return rank(out)
+    }
+    private fun rank(out: List<Suggestion>): List<Suggestion> {
         // تنوع: حداکثر ۲ آهنگ از هر خواننده در دور اول، سقف کلی ۳، و هیچ دو آهنگ هم‌خواننده پشت سر هم
         val sorted = out.sortedByDescending { it.score }
         val byArtist = sorted.groupBy { it.track.artist.lowercase() }

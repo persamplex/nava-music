@@ -2,7 +2,7 @@ plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android {
   namespace 'ir.nava.music'
   compileSdk 34
-  defaultConfig { applicationId 'ir.nava.music'; minSdk 26; targetSdk 34; versionCode 9; versionName '1.8' }
+  defaultConfig { applicationId 'ir.nava.music'; minSdk 26; targetSdk 34; versionCode 10; versionName '1.9' }
   buildTypes { debug { minifyEnabled false } release { minifyEnabled false } }
   compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
   kotlinOptions { jvmTarget = '17' }

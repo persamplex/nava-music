@@ -113,7 +113,39 @@ internal class GenreSearch(context: Context) {
         return genre
     }
 
-    fun lookup(t: Track): Long {
+    fun batchDue(name: String) = name != "نامشخص" && name.length >= 3 &&
+        cache.getLong("batch:"+name,0) < System.currentTimeMillis()
+
+    // A group query never marks a missing title as searched. Individual queries still follow.
+    fun applyGroup(group: List<Track>, hits: List<Track>): Int {
+        val byTitle = hits.groupBy { norm(tidy(it.title)) }
+        val editor = cache.edit()
+        var count = 0
+        for (t in group) {
+            if (!pending(t)) continue
+            val candidates = byTitle[norm(tidy(t.title))] ?: continue
+            val r = match(t,candidates) ?: continue
+            val data = JSONObject().put("revision",3).put("id",r.id)
+                .put("artist",r.artist).put("title",r.title).put("genre",r.catalogGenre)
+                .put("source","track").put("until",System.currentTimeMillis()+60L*86400000L)
+            records[key(t)] = data
+            editor.putString(key(t),data.toString())
+            count++
+        }
+        editor.apply()
+        return count
+    }
+
+    fun batch(group: List<Track>) {
+        val name = group.first().artist
+        val ttl = try {
+            applyGroup(group,Explore.search(name.take(100),100,true))
+            86400000L
+        } catch (_: Exception) { 900000L }
+        cache.edit().putLong("batch:"+name,System.currentTimeMillis()+ttl).apply()
+    }
+
+    fun lookup(t: Track) {
         val now = System.currentTimeMillis()
         val title = tidy(t.title).take(150)
         val query = listOf(t.artist,title).filter { it != "نامشخص" }.joinToString(" ").take(150)
@@ -128,7 +160,6 @@ internal class GenreSearch(context: Context) {
         val data = JSONObject().put("revision",3)
         val old = record(t)
         val genre = exact?.catalogGenre ?: inferred
-        val delay = if (failed) 60000L else 8000L
         when {
             exact != null || local != null || genre != null -> {
                 data.put("id",exact?.id ?: 0L).put("artist",exact?.artist ?: who)
@@ -149,6 +180,5 @@ internal class GenreSearch(context: Context) {
             (old.optString("source","track") == "track" && exact == null))) {
             save(t,JSONObject(old.toString()).put("until",now+259200000L))
         } else save(t,data)
-        return delay
     }
 }

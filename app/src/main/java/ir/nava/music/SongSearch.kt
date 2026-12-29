@@ -66,11 +66,13 @@ internal object SongSearch {
 
     internal fun search(q: String, background: Boolean = false): Result {
         val url = URL("$BASE/search?q=" + URLEncoder.encode(q, "UTF-8"))
+        if (background) LookupPacer.persian.acquire()
         val connection = url.openConnection() as HttpURLConnection
         return try {
             connection.connectTimeout = 10000
             connection.readTimeout = 25000
             connection.instanceFollowRedirects = false
+            if (connection.responseCode == 429) LookupPacer.persian.throttle(connection.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L)
             if (background && connection.responseCode != 200) throw java.io.IOException("metadata unavailable")
             when (connection.responseCode) {
                 200 -> connection.inputStream.bufferedReader().use { parse(it.readText()) }
