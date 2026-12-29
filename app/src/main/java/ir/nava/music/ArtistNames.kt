@@ -84,21 +84,23 @@ internal object ArtistNames {
         ArtistTrackCredits.names(artist,title).map(::primary)
             .filter { it.isNotBlank() && it != "نامشخص" && it != "unknown" }.toSet()
 
-    /** Keep title and version exact. Credit order is not identity. A partial
-     * artist list is not accepted unless the same record's explicit catalog
-     * title independently confirms ALL of the expected credits. */
+    /** Keep title and version exact. Credit order is not identity. Catalogs
+     * often omit guest credits: accept an exact title with its primary artist
+     * and a subset of the expected credits, never an unrelated artist. */
     fun accepts(track: Track, file: String): Boolean = accepts(track,file,"")
 
     fun accepts(track: Track, file: String, catalogTitle: String): Boolean {
         val target = title(track.title)
         val expected = identityCredits(track.artist,track.title)
+        val lead = primary(track.artist)
         if (target.isBlank() || expected.isEmpty() || track.artist == "نامشخص") return false
         val fullCatalog = catalogTitle.isNotBlank() &&
             LocalLookupNames.sameIdentity(track.artist,track.title,catalogTitle)
         fun exactPair(artist: String, name: String): Boolean {
             if (title(name) != target) return false
             val present = identityCredits(artist,name)
-            return present == expected || (fullCatalog && present.isNotEmpty() && expected.containsAll(present))
+            return present == expected || (present.isNotEmpty() && expected.containsAll(present) &&
+                (lead in present || fullCatalog))
         }
         val (artist,name) = Library.names(file)
         if (artist != "نامشخص" && (exactPair(artist,name) || exactPair(name,artist))) return true
