@@ -52,7 +52,15 @@ object KB {
     private val artists = buildMap {
         map.forEach { (names, tags) -> names.forEach { put(norm(it), tags) } }
         fun group(genre: String, names: String) = names.split('|').forEach {
-            put(norm(it), Tags(genre, emptyList(), emptyList()))
+            val d = when (genre) {
+                "رپ فارسی" -> Tags(genre, listOf("غمگین/دپ"), listOf("ملودیک"))
+                "پاپ فارسی" -> Tags(genre, listOf("عاشقانه"), listOf("ملودیک"))
+                "سنتی" -> Tags(genre, listOf("آرام"), listOf("دکلمه"))
+                "راک فارسی" -> Tags(genre, listOf("اعتراضی"), listOf("فلو تند"))
+                else -> Tags(genre, emptyList(), emptyList())
+            }
+            // richer explicit entries above win over group defaults
+            putIfAbsent(norm(it), d)
         }
         group("رپ فارسی","021kid|021 kid|chvrsi|charsi|چرسی|hoomaan|kagan|کاگان|sadegh|صادق|هیچ کس|یاسر بختیاری|زدبازی|زد بازی|zedbazi|zed bazi|behzad leito|leito|لیتو|کوروش|koorosh|arta|آرتا|sami low|the don|تیک تاک|tik taak|putak|پوتک|رضا پیشرو|pishro|ali sorena|هیپهاپولوژیست|hiphopologist|hich kas|حصین ابلیس|mehrad hidden|saarsoor|sepahr khalse|khalse|ali geramy|quf|shayea|reza khalvat|هیچکس|هیپ هاپولوژیست|شاپور|shapur|neemski|نمسکی|amin ti jay|امین تی جی")
         group("پاپ فارسی","محسن ابراهیم زاده|محسن ابراهیم‌زاده|mohsen ebrahimzadeh|علیرضا طلیسچی|farzad farzin|فرزاد فرزین|رضا بهرام|reza bahram|سیروان خسروی|sirvan khosravi|زانیار خسروی|ماکان بند|macan band|هوروش بند|hoorosh band|mohsen chavoshi|moein|معین|هایده|hayedeh|مهستی|mahasti|ابی|شادمهر عقیلی|داریوش اقبالی|ahmad solo|بهنام بانی|رضا صادقی")
@@ -107,6 +115,7 @@ object KB {
         val genre = when {
             hint in listOf("رپ","راک","پاپ") -> when {
                 "persian" in value || "فارسی" in value || "iranian" in value -> "$hint فارسی"
+                base?.genre?.endsWith("فارسی") == true -> base.genre
                 base?.genre?.startsWith("$hint ") == true -> base.genre
                 else -> hint!!
             }
@@ -116,8 +125,9 @@ object KB {
             else -> category(norm(title)) ?: "نامشخص"
         }
         val words = " " + norm(title) + " "
-        val moods = moodWords.filterValues { keys -> keys.any { " $it " in words } }.keys.toList()
-        return Tags(genre, moods, if (genre == base?.genre) base.styles else emptyList())
+        val titleMoods = moodWords.filterValues { keys -> keys.any { " $it " in words } }.keys.toList()
+        val moods = (titleMoods + (base?.moods ?: emptyList())).distinct()
+        return Tags(genre, moods, if (base != null && (genre == base.genre || genre.endsWith("فارسی") == base.genre.endsWith("فارسی"))) base.styles else emptyList())
     }
 
     fun similarArtists(genre: String): List<String> = when (genre) {
@@ -186,29 +196,39 @@ data class Profile(
 )
 
 fun recentProfile(tracks: List<Track>, signals: Signals): Profile {
-    // Normalize each group independently so a large archive cannot overwhelm recent listens.
+    // Healthy mix: 70% long-term taste + at most 30% recent phase, and the
+    // recent share only reaches 30% with enough evidence (>=20 played tracks),
+    // so a few foreign plays can never flip the whole profile.
     val played = tracks.filter { signals.lastPlayed(it) > 0 }
-        .sortedByDescending { signals.lastPlayed(it) }.take(30)
-    val added = tracks.sortedByDescending { it.dateAddedSec }.take(40)
+        .sortedByDescending { signals.lastPlayed(it) }.take(50)
+    val recentShare = 0.30 * minOf(1.0, played.size / 20.0)
     val weights = mutableMapOf<String,Double>()
     fun contribute(group: List<Track>, share: Double, decay: Double) {
-        val scores = group.mapIndexed { i,t -> signals.weight(t).coerceIn(0.1,5.0)*exp(-i/decay) }
-        val sum = scores.sum()
-        if (sum <= 0.0) return
+        if (group.isEmpty() || share <= 0.0) return
+        // cap single-track influence
+        val scores = group.mapIndexed { i,t -> signals.weight(t).coerceIn(0.1,4.0)*exp(-i/decay) }
+        val sum = scores.sum(); if (sum <= 0.0) return
         group.forEachIndexed { i,t -> weights[t.key] = (weights[t.key] ?: 0.0) + share*scores[i]/sum }
     }
-    contribute(played,0.65,8.0)
-    contribute(added,if (played.isEmpty()) 0.9 else 0.25,12.0)
-    contribute(tracks,0.10,Double.POSITIVE_INFINITY)
+    contribute(tracks, 1.0 - recentShare, Double.POSITIVE_INFINITY)
+    contribute(played, recentShare, 15.0)
     val g = mutableMapOf<String, Double>(); val m = mutableMapOf<String, Double>()
     val s = mutableMapOf<String, Double>(); val a = mutableMapOf<String, Double>()
+    val display = mutableMapOf<String,String>()
     for (t in tracks) {
         val w = weights[t.key] ?: continue; val tags = t.tags
         if (tags.genre != "نامشخص") g[tags.genre] = (g[tags.genre] ?: 0.0) + w
         tags.moods.forEachIndexed { i, mood -> m[mood] = (m[mood] ?: 0.0) + w / (i + 1) }
         tags.styles.forEach { st -> s[st] = (s[st] ?: 0.0) + w }
-        if (t.artist != "نامشخص") a[t.artist] = (a[t.artist] ?: 0.0) + w
+        if (t.artist != "نامشخص") {
+            val canon = ArtistNames.primary(t.artist)
+            if (canon.isNotBlank()) { a[canon] = (a[canon] ?: 0.0) + w; display.putIfAbsent(canon, t.artist) }
+        }
     }
+    // Per-artist cap with diminishing returns: no artist may dominate the profile.
+    val totalA = a.values.sum()
+    if (totalA > 0) for (k in a.keys) a[k] = minOf(a[k]!!, totalA * 0.18)
     fun top(map: Map<String, Double>) = map.entries.sortedByDescending { it.value }.map { it.key to it.value }
-    return Profile(top(g), top(m), top(s), top(a))
+    val artists = top(a).map { (display[it.first] ?: it.first) to it.second }
+    return Profile(top(g), top(m), top(s), artists)
 }

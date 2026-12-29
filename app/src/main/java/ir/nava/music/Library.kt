@@ -20,17 +20,39 @@ object Library {
         if (artist == "نامشخص") ArtistNames.fromTitle(clean.replace('-', ' '))?.let { return it }
         return artist to split.last().replace('-', ' ').trim().ifBlank { "نامشخص" }
     }
+    private val featRe = Regex("""(?i)[\(\[]?\s*(?:feat\.?|ft\.?|featuring)\s+([^\)\]]+)[\)\]]?""")
+    private fun meta(v: String?) = v?.trim()?.takeIf {
+        it.isNotBlank() && !it.equals("<unknown>", true) && it != "نامشخص" && it.length < 120 }
     fun read(context: Context): List<Track> {
         val uri = Audio.EXTERNAL_CONTENT_URI
-        val cols = arrayOf(Audio._ID,Audio.DISPLAY_NAME,Audio.DURATION,Audio.DATE_ADDED,Audio.DATE_MODIFIED,Audio.ALBUM_ID)
+        // MediaStore metadata first (title/artist/album-artist/genre), filename as fallback.
+        val cols = arrayOf(Audio._ID,Audio.DISPLAY_NAME,Audio.DURATION,Audio.DATE_ADDED,Audio.DATE_MODIFIED,Audio.ALBUM_ID,
+            Audio.TITLE,Audio.ARTIST,Audio.ALBUM,Audio.ALBUM_ARTIST,"genre")
         val query = "(is_music != 0 OR (is_alarm=0 AND is_ringtone=0 AND is_notification=0 AND is_podcast=0))"
         val files = mutableListOf<Track>()
-        context.contentResolver.query(uri,cols,query,null,"date_added DESC, _id DESC")?.use { c ->
+        val cursor = try { context.contentResolver.query(uri,cols,query,null,"date_added DESC, _id DESC") }
+            catch (e: Exception) { null }
+        cursor?.use { c ->
+            fun col(name: String) = c.getColumnIndex(name)
             while (c.moveToNext()) {
                 val id = c.getLong(0)
-                val (artist,title) = names(c.getString(1).orEmpty())
-                files.add(Track(id,title,artist,"",c.getLong(2),c.getLong(3),c.getLong(4),c.getLong(5),
-                    ContentUris.withAppendedId(uri,id).toString()))
+                val (fileArtist,fileTitle) = names(c.getString(1).orEmpty())
+                var title = meta(c.getString(col(Audio.TITLE))) ?: fileTitle
+                var artist = meta(c.getString(col(Audio.ARTIST)))
+                    ?: meta(c.getString(col(Audio.ALBUM_ARTIST))) ?: fileArtist
+                // extract feat. credits from title into artist, keep clean title
+                featRe.find(title)?.let { m ->
+                    val guest = m.groupValues[1].trim()
+                    if (guest.isNotBlank() && artist != "نامشخص" &&
+                        !artist.contains(guest, true)) artist = "$artist feat. $guest"
+                    title = title.replace(m.value, " ").replace(Regex("""\s+""")," ").trim(' ','-')
+                }
+                if (title.isBlank()) title = fileTitle
+                files.add(Track(id,title,KB.cleanArtist(artist),
+                    meta(c.getString(col(Audio.ALBUM))).orEmpty(),
+                    c.getLong(2),c.getLong(3),c.getLong(4),c.getLong(5),
+                    ContentUris.withAppendedId(uri,id).toString(),
+                    catalogGenre = meta(c.getString(col("genre")))))
             }
         }
         return files

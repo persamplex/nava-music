@@ -48,7 +48,8 @@ class KnownSongs(local: List<Track>) {
         if (t.id > 0 && t.id in ids) return true
         val title = clean(t.title)
         val a = clean(t.artist)
-        return crossScript(title,false) || title in titles || title in pairs || a+title in titles || title+a in titles ||
-            a+title in pairs || title+a in pairs
+        // artist+title only: a same-named song by another artist is not "known"
+        if (a == "نامشخص" || a.isBlank()) return title in titles
+        return a+title in pairs || title+a in pairs
     }
 }

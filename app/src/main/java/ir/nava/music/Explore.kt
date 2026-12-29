@@ -15,7 +15,7 @@ object Explore {
         LookupPacer.apple.acquire(!metadataOnly)
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 12000; conn.readTimeout = 12000
-        conn.setRequestProperty("User-Agent", "Nava/2.2")
+        conn.setRequestProperty("User-Agent", "Nava/2.3")
         val text = try {
             if (conn.responseCode == 429) LookupPacer.apple.throttle(conn.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L)
             conn.inputStream.bufferedReader().use { it.readText() }
@@ -55,9 +55,21 @@ object Explore {
         "بی‌کلام" to "instrumental|piano", "محلی" to "folk|traditional folk"
     )
 
+    fun persianDominant(profile: Profile): Boolean {
+        val total = profile.genres.sumOf { it.second }; if (total <= 0) return true
+        val fa = profile.genres.filter { it.first.endsWith("فارسی") || it.first == "سنتی" }.sumOf { it.second }
+        return fa / total >= 0.55
+    }
     fun terms(profile: Profile, genre: String): List<String> {
+        val fa = persianDominant(profile)
+        fun localize(g: String) = if (fa) when (g) {
+            "رپ" -> "رپ فارسی"; "پاپ" -> "پاپ فارسی"; "راک" -> "راک فارسی"; else -> g
+        } else g
         val styles = if (genre.isNotEmpty()) listOf(genre) else
-            profile.genres.take(3).filter { it.second >= profile.genres.first().second * 0.20 }.map { it.first }.ifEmpty { listOf("رپ فارسی","پاپ فارسی","سنتی") }
+            profile.genres.take(3).filter { it.second >= profile.genres.first().second * 0.20 }
+                .map { localize(it.first) }
+                .filter { !fa || it.endsWith("فارسی") || it == "سنتی" }
+                .ifEmpty { listOf("رپ فارسی","پاپ فارسی","سنتی") }
         val artists = profile.artists.take(40).map { it.first }.filter { it != "نامشخص" }
         fun similar(style: String) = seeds[style]?.split('|')
             ?: seeds[style.removeSuffix(" خارجی")]?.split('|') ?: KB.similarArtists(style)
@@ -78,23 +90,27 @@ object Explore {
         private val history = ArrayDeque<Set<String>>()
         private val seen = hashSetOf<String>()
         private val ids = hashSetOf<Long>()
+        private var faCount = 0; private var otherCount = 0
         private fun identity(t: Track) = SongSearch.normalize(t.key).lowercase()
             .replace("ي","ی").replace("ك","ک").replace(" ","")
         fun add(found: List<Track>, library: KnownSongs, signals: Signals) {
             for (t in found) {
                 val style = t.tags.genre
                 if (genre.isNotEmpty() && style != genre) continue
-                if (genre.isEmpty() && profile.genres.firstOrNull()?.first?.let {
-                        it.endsWith("فارسی") || it == "سنتی" } == true &&
-                    style.endsWith("خارجی") && profile.genres.take(2).none { it.first == style }) continue
+                val isFa = style.endsWith("فارسی") || style == "سنتی"
+                if (genre.isEmpty() && persianDominant(profile) && !isFa) {
+                    // foreign/generic is only a small discovery slice (~<=20%)
+                    if (otherCount >= maxOf(3, faCount / 4)) continue
+                }
                 val key = identity(t)
                 if (key in seen || (t.id > 0 && t.id in ids) || library.contains(t) || signals.isDismissed(t.key)) continue
                 seen.add(key)
                 if (t.id > 0) ids.add(t.id)
+                if (style.endsWith("فارسی") || style == "سنتی") faCount++ else otherCount++
                 val affinity = profile.genres.take(4).indexOfFirst { it.first == style }
                 val genreWeight = profile.genres.getOrNull(affinity)?.second ?: 0.0
                 val score = 6.0 * genreWeight +
-                    (if (profile.artists.take(12).any { it.first.equals(t.artist,true) }) 2.0 else 0.0) +
+                    (if (profile.artists.take(12).any { ArtistNames.same(it.first, t.artist) }) 0.8 else 0.0) +
                     (if (profile.moods.take(2).any { it.first in t.tags.moods }) 0.6 else 0.0) +
                     kotlin.random.Random.nextDouble(1.5)
                 credits[key] = ArtistNames.credits(t.artist)
@@ -124,16 +140,19 @@ object Explore {
             val candidates = pool.keys.sortedWith(compareBy<String> { pool.getValue(it).track.key in recent }
                 .thenByDescending { pool.getValue(it).score })
             val picks = mutableListOf<Suggestion>()
+            val perArtist = mutableMapOf<String,Int>()
             while (picks.size < limit) {
                 val blocked = history.flatten().toSet()
                 val key = candidates.firstOrNull { k ->
-                    k in pool && credits.getValue(k).none { it in blocked }
+                    k in pool && credits.getValue(k).none { it in blocked } &&
+                        credits.getValue(k).all { (perArtist[it] ?: 0) < 2 }
                 } ?: break
+                credits.getValue(key).forEach { perArtist[it] = (perArtist[it] ?: 0) + 1 }
                 val next = pool.getValue(key)
                 if (next.track.key in recent && picks.firstOrNull()?.track?.key?.let { it !in recent } == true) break
                 picks.add(next)
                 history.addLast(credits.remove(key)!!)
-                if (history.size > 9) history.removeFirst()
+                if (history.size > 18) history.removeFirst()
                 pool.remove(key)
             }
             return picks
