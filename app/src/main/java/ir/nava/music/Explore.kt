@@ -122,6 +122,14 @@ object Explore {
         "بی‌کلام" to "instrumental|piano", "محلی" to "folk|traditional folk"
     )
 
+    fun isRemix(t: Track): Boolean {
+        val text = (t.title + " " + t.album).lowercase()
+        return listOf("remix","remixed","mashup","ریمیکس","مشاپ").any { it in text }
+    }
+    fun wantsRemix(query: String): Boolean {
+        val q = query.lowercase()
+        return listOf("remix","remixed","mashup","ریمیکس","مشاپ").any { it in q }
+    }
     fun persianDominant(profile: Profile): Boolean {
         val total = profile.genres.sumOf { it.second }; if (total <= 0) return true
         val fa = profile.genres.filter { it.first.endsWith("فارسی") || it.first == "سنتی" }.sumOf { it.second }
@@ -175,6 +183,7 @@ object Explore {
                 if (genre.isNotEmpty() && style != genre) { reject("genre_mismatch"); continue }
                 // --- quality gate: no placeholder junk in explore ---
                 if (genericTitle(t.title)) { reject("generic_title"); continue }
+                if (isRemix(t)) { reject("remix"); continue }
                 if (t.artist.isBlank() || t.artist == "نامشخص" ||
                     t.artist.trim().lowercase() in genericTitles) { reject("unknown_artist"); continue }
                 if (t.uri.isBlank() || !t.uri.startsWith("http")) { reject("no_preview"); continue }

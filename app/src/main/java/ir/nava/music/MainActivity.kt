@@ -50,7 +50,10 @@ class MainActivity : Activity() {
     private lateinit var profileAvatar: ImageView
     private lateinit var profileName: TextView
     private lateinit var profileTaste: TextView
-    private val settingsBox = mutableListOf<TextView>()
+    private lateinit var settingsPage: FrameLayout
+    private var settingsRefresh: (() -> Unit)? = null
+    private lateinit var logoWave: Glyph
+    private var logoLoading = false
     private lateinit var skeletonBox: LinearLayout
     private lateinit var skeletonWave: WaveformView
     private lateinit var skeletonText: TextView
@@ -859,7 +862,9 @@ class MainActivity : Activity() {
             val found = runCatching { Explore.search(q, 50) }.getOrDefault(emptyList())
                 .filter { it.uri.startsWith("http") && !it.artworkUrl.isNullOrBlank() &&
                     it.title.lowercase() !in setOf("ahang jadid","آهنگ جدید","new song") }
-            val ranked = (local + found)
+            val pool = if (Explore.wantsRemix(q)) local + found
+                else (local + found).filterNot { Explore.isRemix(it) }
+            val ranked = pool
                 .distinctBy { ArtistNames.primary(it.artist) + "|" + it.title.lowercase() }
                 .withIndex().sortedByDescending { score(it.value, it.index) }
                 .map { it.value }.take(40)
@@ -1092,34 +1097,11 @@ class MainActivity : Activity() {
         drawerPanel.put(label("ویرایش اسم و عکس",13,accent,true).apply {
             setOnClickListener { editProfile() } })
         drawerPanel.space(18)
-        drawerPanel.put(label("تنظیمات",15,Color.WHITE,true)); drawerPanel.space(8)
-        fun setting(text: () -> String, click: () -> Unit) {
-            val v = label("",14,Color.WHITE).apply {
-                background = box(panel,14); setPadding(dp(14),dp(13),dp(14),dp(13))
-                setOnClickListener { click(); refreshSettings() }
-            }
-            settingsBox.add(v); drawerPanel.put(v,-1); drawerPanel.space(8)
-            v.tag = text
-        }
-        setting({ if (Telemetry.enabled()) "ارسال لاگ: روشن" else "ارسال لاگ: خاموش" }) {
-            Telemetry.setEnabled(!Telemetry.enabled()); render() }
-        setting({ "کیفیت کاور: " + listOf("اقتصادی","معمولی","بالا")[profilePrefs().getInt("coverQuality",1)] }) {
-            val q = (profilePrefs().getInt("coverQuality",1) + 1) % 3
-            profilePrefs().edit().putInt("coverQuality",q).apply(); toast("کیفیت کاور عوض شد") }
-        setting({ if (profilePrefs().getBoolean("headphonePause",true))
-            "مکث با قطع هدفون: روشن" else "مکث با قطع هدفون: خاموش" }) {
-            val on = !profilePrefs().getBoolean("headphonePause",true)
-            profilePrefs().edit().putBoolean("headphonePause",on).apply() }
-        setting({ "بررسی آپدیت" }) { Updater.check(this, true) { render() } }
-        setting({ "پخش‌کننده پیش‌فرض" }) {
-            val opened = runCatching { startActivity(Intent(
-                android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)); true }
-                .getOrDefault(false)
-            if (!opened) runCatching { startActivity(Intent(
-                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:" + packageName))) }
-            toast("نوا رو به‌عنوان پخش‌کننده موسیقی انتخاب کن")
-        }
+        drawerPanel.put(label("تنظیمات  ‹",16,Color.WHITE,true).apply {
+            background = box(panel,14); setPadding(dp(14),dp(15),dp(14),dp(15))
+            setOnClickListener { closeDrawer(); openSettings() } },-1)
+        drawerPanel.space(10)
+        drawerPanel.put(label("پروفایل، ارسال لاگ، مکث هدفون و پخش‌کننده پیش‌فرض",12,muted),-1)
         drawerPanel.put(View(this),-1,0,1f)
         val ver = runCatching { packageManager.getPackageInfo(packageName,0).versionName }.getOrDefault("")
         drawerPanel.put(label("نوا نسخه $ver",13,muted))
@@ -1128,8 +1110,114 @@ class MainActivity : Activity() {
         wrap.addView(drawerPanel,lp)
         return wrap
     }
-    private fun refreshSettings() {
-        settingsBox.forEach { v -> (v.tag as? () -> String)?.let { v.text = it() } }
+    private fun refreshSettings() { settingsRefresh?.invoke() }
+    private fun toggleRow(title: String, desc: String, get: () -> Boolean,
+                          set: (Boolean) -> Unit): LinearLayout {
+        val r = row().apply { background = box(panel,16); setPadding(dp(16),dp(13),dp(16),dp(13)) }
+        val texts = row(true)
+        texts.put(label(title,15,Color.WHITE,true),-1)
+        texts.put(label(desc,12,muted).apply { maxLines = 2 },-1)
+        r.put(texts,0,-2,1f); r.space(10)
+        val sw = Switch(this).apply {
+            isChecked = get(); showText = false
+            thumbTintList = android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(accent, Color.rgb(150,150,165)))
+            trackTintList = android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Color.argb(120,255,154,117), Color.rgb(62,63,78)))
+            setOnCheckedChangeListener { _, on -> set(on) }
+        }
+        r.put(sw)
+        r.setOnClickListener { sw.isChecked = !sw.isChecked }
+        r.tag = sw
+        return r
+    }
+    private fun actionRow(title: String, desc: String, click: () -> Unit): LinearLayout {
+        val r = row(true).apply { background = box(panel,16)
+            setPadding(dp(16),dp(13),dp(16),dp(13)); setOnClickListener { click() } }
+        r.put(label(title,15,Color.WHITE,true),-1)
+        r.put(label(desc,12,muted).apply { maxLines = 3 },-1)
+        return r
+    }
+    private fun buildSettingsPage(): FrameLayout {
+        val wrap = FrameLayout(this).apply { visibility = View.GONE
+            setBackgroundColor(bg); layoutDirection = View.LAYOUT_DIRECTION_RTL; isClickable = true }
+        val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val col = row(true).apply { setPadding(dp(20),dp(14),dp(20),dp(28)) }
+        val head = row()
+        head.put(label("تنظیمات",24,Color.WHITE,true),0,-2,1f)
+        head.put(label("بستن ✕",14,accent,true).apply {
+            setPadding(dp(10),dp(8),dp(10),dp(8)); setOnClickListener { closeSettings() } })
+        col.put(head,-1); col.space(18)
+        val logRow = toggleRow("ارسال لاگ","روشن باشد لاگ رفتار اپ برای بهتر شدن آپدیت‌ها فرستاده می‌شود",
+            { Telemetry.enabled() }) { on -> Telemetry.setEnabled(on); render() }
+        col.put(logRow,-1); col.space(10)
+        val hpRow = toggleRow("مکث با قطع هدفون","هدفون سیمی یا بلوتوثی جدا شود آهنگ فوری مکث می‌کند",
+            { profilePrefs().getBoolean("headphonePause",true) }) { on ->
+            profilePrefs().edit().putBoolean("headphonePause",on).apply() }
+        col.put(hpRow,-1); col.space(10)
+        lateinit var coverRow: LinearLayout
+        fun coverText() = "کیفیت کاور: " + listOf("اقتصادی","معمولی","بالا")[profilePrefs().getInt("coverQuality",1)]
+        coverRow = actionRow(coverText(),"برای عوض کردن بزن") {
+            val q = (profilePrefs().getInt("coverQuality",1) + 1) % 3
+            profilePrefs().edit().putInt("coverQuality",q).apply()
+            (coverRow.getChildAt(0) as TextView).text = coverText(); toast("کیفیت کاور عوض شد") }
+        col.put(coverRow,-1); col.space(10)
+        col.put(actionRow("پخش‌کننده پیش‌فرض آهنگ",
+            "اندروید دسته جدا برای موسیقی ندارد؛ یک فایل MP3 را در فایل‌منیجر باز کن و نوا را با «همیشه» انتخاب کن. این دکمه تنظیمات «باز کردن به‌صورت پیش‌فرض» نوا را باز می‌کند.") {
+            val opened = runCatching { startActivity(Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + packageName))); true }.getOrDefault(false)
+            if (!opened) toast("تنظیمات اپ باز نشد")
+            else toast("«باز کردن به‌صورت پیش‌فرض» را بزن؛ اگر نبود، MP3 را از فایل‌منیجر با نوا باز کن")
+        },-1); col.space(10)
+        col.put(actionRow("بررسی آپدیت","نسخه تازه نوا را همین حالا چک کن") {
+            Updater.check(this, true) { render() } },-1); col.space(18)
+        val ver = runCatching { packageManager.getPackageInfo(packageName,0).versionName }.getOrDefault("")
+        col.put(label("نوا نسخه $ver",13,muted),-1)
+        scroll.addView(col,-1,-2)
+        wrap.addView(scroll,-1,-1)
+        settingsRefresh = {
+            (logRow.tag as Switch).isChecked = Telemetry.enabled()
+            (hpRow.tag as Switch).isChecked = profilePrefs().getBoolean("headphonePause",true)
+            (coverRow.getChildAt(0) as TextView).text = coverText()
+        }
+        return wrap
+    }
+    private fun openSettings() {
+        refreshSettings()
+        settingsPage.visibility = View.VISIBLE; settingsPage.alpha = 0f
+        settingsPage.translationX = -dp(36).toFloat()
+        settingsPage.animate().alpha(1f).translationX(0f).setDuration(220).start()
+    }
+    private fun closeSettings() {
+        settingsPage.animate().alpha(0f).translationX(-dp(24).toFloat()).setDuration(180)
+            .withEndAction { settingsPage.visibility = View.GONE; settingsPage.alpha = 1f
+                settingsPage.translationX = 0f }.start()
+    }
+    private fun updateLogoAnimation() {
+        if (!::logoWave.isInitialized) return
+        val loading = scanning || fetching || PlayerService.loading || PlayerService.buffering
+        if (loading == logoLoading) return
+        logoLoading = loading
+        logoWave.animate().cancel()
+        if (loading) {
+            fun pulse() {
+                if (!logoLoading || !logoWave.isAttachedToWindow) return
+                logoWave.animate().scaleY(1.3f).setDuration(380)
+                    .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                    .withEndAction {
+                        if (!logoLoading) return@withEndAction
+                        logoWave.animate().scaleY(0.78f).setDuration(380)
+                            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                            .withEndAction { pulse() }.start()
+                    }.start()
+            }
+            pulse()
+        } else {
+            logoWave.animate().scaleY(1f).scaleX(1f).rotation(0f).setDuration(180).start()
+        }
     }
     private fun refreshProfile() {
         if (!::profileName.isInitialized) return
@@ -1199,18 +1287,9 @@ class MainActivity : Activity() {
             }
         }
         logo.put(label("نوا",21,accent,true)); logo.space(6)
-        val logoWave = icon("wave","",accent,28)
+        logoWave = icon("wave","",accent,28)
         logo.put(logoWave,30,44)
-        // living logo: wave bars gently bounce/pulse
-        logoWave.animate().scaleY(1.28f).setDuration(520)
-            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
-            .withEndAction { object : Runnable { override fun run() {
-                if (!logoWave.isAttachedToWindow) return
-                logoWave.animate().scaleY(if (logoWave.scaleY > 1.1f) 0.82f else 1.28f)
-                    .setDuration(520)
-                    .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
-                    .withEndAction(this).start()
-            } }.run() }.start()
+        // logo is static when idle; it animates only while loading / on click
         head.put(logo)
         main.put(head,-1)
         filters = row().apply { setPadding(dp(16),0,dp(16),0) }
@@ -1383,6 +1462,8 @@ class MainActivity : Activity() {
         root.addView(main,-1,-1)
         drawer = buildDrawer()
         root.addView(drawer,-1,-1)
+        settingsPage = buildSettingsPage()
+        root.addView(settingsPage,-1,-1)
         searchOverlay = buildSearchOverlay()
         root.addView(searchOverlay,-1,-1)
         fun bgLayer() = ImageView(this).apply {
@@ -1405,6 +1486,7 @@ class MainActivity : Activity() {
             main.setPadding(0, top, 0, bottom)
             searchOverlay.setPadding(dp(16), top + dp(10), dp(16), bottom)
             drawerPanel.setPadding(dp(20), top + dp(18), dp(20), bottom + dp(18))
+            settingsPage.setPadding(0, top, 0, bottom)
             nowPlaying.setPadding(dp(16), top, dp(16), bottom + dp(12))
             insets
         }
@@ -1450,6 +1532,7 @@ class MainActivity : Activity() {
         handler.postDelayed({ refreshSkeletonPulse() }, 1150)
     }
     private fun status() {
+        updateLogoAnimation()
         refreshSkeleton()
         tasteText.text = when {
             tab == 1 && Updater.updateRequired -> "برای اکسپلور اول آپدیت کن"
@@ -1869,6 +1952,7 @@ class MainActivity : Activity() {
     }
     override fun onBackPressed() {
         when {
+            ::settingsPage.isInitialized && settingsPage.visibility == View.VISIBLE -> closeSettings()
             ::drawer.isInitialized && drawer.visibility == View.VISIBLE -> closeDrawer()
             nowPlaying.visibility == View.VISIBLE -> open(false)
             ::searchOverlay.isInitialized && searchOverlay.visibility == View.VISIBLE -> closeSearch()
@@ -1890,6 +1974,7 @@ class MainActivity : Activity() {
             if(PlayerService.playing) it.set("pause",it.ink,"مکث") else it.set("play",it.ink,"پخش")
             it.spinner = PlayerService.loading || PlayerService.buffering
         }
+        updateLogoAnimation()
         val err = PlayerService.errorMessage
         if (err != null && PlayerService.errorKey == t.key && shownErrorKey != t.key) {
             shownErrorKey = t.key; toast(err)
