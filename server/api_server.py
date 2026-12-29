@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Nava profile backend: no signup, device-hash + app secret identity.
+SQLite storage. Sections: profile, taste, likes, settings.
+Privacy: rejects/strips file paths and URIs; no raw device identifiers.
+"""
+import hashlib, hmac, json, os, re, sqlite3, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DB = os.environ.get("NAVA_API_DB", "/data/nava-api.db")
+MAX_BODY = 256 * 1024
+SECTIONS = {"profile", "taste", "likes", "settings"}
+lock = threading.Lock()
+hits = {}
+
+def db():
+    os.makedirs(os.path.dirname(DB), exist_ok=True)
+    c = sqlite3.connect(DB)
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("CREATE TABLE IF NOT EXISTS devices(device_hash TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, created_at INTEGER, last_seen INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS sections(device_hash TEXT, section TEXT, data TEXT, updated_at INTEGER, PRIMARY KEY(device_hash, section))")
+    return c
+
+def clean(v):
+    if isinstance(v, dict):
+        return {k: clean(x) for k, x in v.items()
+                if k.lower() not in ("uri", "path", "filepath", "file_path", "url", "photo", "imei", "androidid", "android_id")}
+    if isinstance(v, list):
+        return [clean(x) for x in v[:500]]
+    if isinstance(v, str):
+        if v.startswith(("file://", "content://", "/storage/", "/sdcard/")):
+            return ""
+        return v[:500]
+    return v
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send_json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers(); self.wfile.write(body)
+    def rate_ok(self):
+        ip = self.headers.get("X-Real-IP", self.client_address[0])
+        now = time.time(); q = [t for t in hits.get(ip, []) if now - t < 60]
+        q.append(now); hits[ip] = q
+        return len(q) <= 120
+    def body(self):
+        n = int(self.headers.get("Content-Length", 0))
+        if n <= 0 or n > MAX_BODY: return None
+        try: return json.loads(self.rfile.read(n).decode("utf-8"))
+        except Exception: return None
+    def auth(self, register=False, payload=None):
+        device = (self.headers.get("X-Device-Id") or (payload or {}).get("deviceId", "")).strip().lower()
+        secret = (self.headers.get("X-Nava-Secret") or (payload or {}).get("secret", "")).strip()
+        if not re.fullmatch(r"[a-f0-9]{64}", device) or len(secret) < 32:
+            return None
+        sh = hashlib.sha256(secret.encode()).hexdigest()
+        with lock, db() as c:
+            row = c.execute("SELECT secret_hash FROM devices WHERE device_hash=?", (device,)).fetchone()
+            if row is None:
+                if not register: return None
+                c.execute("INSERT INTO devices VALUES(?,?,?,?)", (device, sh, int(time.time()), int(time.time())))
+            elif not hmac.compare_digest(row[0], sh):
+                return None
+            else:
+                c.execute("UPDATE devices SET last_seen=? WHERE device_hash=?", (int(time.time()), device))
+        return device
+    def do_GET(self):
+        if self.path.rstrip("/") in ("/healthz", "/v1/healthz", ""):
+            return self.send_json(200, {"ok": True, "service": "nava-api"})
+        if not self.rate_ok(): return self.send_json(429, {"error": "rate_limited"})
+        m = re.fullmatch(r"/v1/(sync|profile|taste|likes|settings)", self.path.rstrip("/"))
+        if not m: return self.send_json(404, {"error": "not_found"})
+        device = self.auth()
+        if not device: return self.send_json(401, {"error": "unauthorized"})
+        with lock, db() as c:
+            if m.group(1) == "sync":
+                rows = c.execute("SELECT section,data,updated_at FROM sections WHERE device_hash=?", (device,)).fetchall()
+                return self.send_json(200, {"sections": {s: {"data": json.loads(d), "updatedAt": u} for s, d, u in rows}})
+            row = c.execute("SELECT data,updated_at FROM sections WHERE device_hash=? AND section=?",
+                            (device, m.group(1))).fetchone()
+            return self.send_json(200, {"data": json.loads(row[0]) if row else {}, "updatedAt": row[1] if row else 0})
+    def do_PUT(self): self.write()
+    def do_POST(self):
+        if self.path.rstrip("/") == "/v1/register":
+            payload = self.body()
+            if payload is None: return self.send_json(400, {"error": "bad_json"})
+            if not self.rate_ok(): return self.send_json(429, {"error": "rate_limited"})
+            device = self.auth(register=True, payload=payload)
+            if not device: return self.send_json(401, {"error": "unauthorized"})
+            return self.send_json(200, {"ok": True})
+        self.write()
+    def write(self):
+        if not self.rate_ok(): return self.send_json(429, {"error": "rate_limited"})
+        m = re.fullmatch(r"/v1/(sync|profile|taste|likes|settings)", self.path.rstrip("/"))
+        if not m: return self.send_json(404, {"error": "not_found"})
+        payload = self.body()
+        if payload is None: return self.send_json(400, {"error": "bad_json"})
+        device = self.auth()
+        if not device: return self.send_json(401, {"error": "unauthorized"})
+        incoming = {}
+        if m.group(1) == "sync":
+            for name, sec in (payload.get("sections") or {}).items():
+                if name in SECTIONS and isinstance(sec, dict):
+                    incoming[name] = (clean(sec.get("data") or {}), int(sec.get("updatedAt") or 0))
+        else:
+            incoming[m.group(1)] = (clean(payload.get("data") or {}), int(payload.get("updatedAt") or time.time() * 1000))
+        saved = []
+        with lock, db() as c:
+            for name, (data, updated) in incoming.items():
+                row = c.execute("SELECT updated_at FROM sections WHERE device_hash=? AND section=?",
+                                (device, name)).fetchone()
+                if row is None or updated >= row[0]:
+                    c.execute("INSERT OR REPLACE INTO sections VALUES(?,?,?,?)",
+                              (device, name, json.dumps(data, ensure_ascii=False), updated))
+                    saved.append(name)
+        return self.send_json(200, {"ok": True, "saved": saved})
+
+if __name__ == "__main__":
+    with db(): pass
+    ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()

@@ -653,6 +653,7 @@ class MainActivity : Activity() {
                 Telemetry.log("taste_snapshot",
                     Telemetry.profileWithSources(recentProfile(mapped, signals), mapped, signals))
                 Telemetry.flush()
+                Sync.syncAsync(this, mapped, signals) { handler.post { refreshProfile() } }
                 listOf(enriched, mapped, newStates, newBatches)
             }
             handler.post {
@@ -917,25 +918,104 @@ class MainActivity : Activity() {
             }
         }
     }
+    private var phaseLogSig = ""
     private fun phases(): List<Phase> {
         val profile = runCatching { recentProfile(tracks, signals) }.getOrNull()
-        val moodScore = profile?.moods?.toMap() ?: emptyMap()
-        val genreScore = profile?.genres?.toMap() ?: emptyMap()
-        val all = listOf(
-            Phase("فاز دپ","غمگین و ملودیک، برای شب‌های سنگین","رپ فارسی","غمگین/دپ",
-                listOf("Hiphopologist","Big Shaggy","Sami Low","Gdaal","Ho3ein","Amir Moadab"), Color.rgb(72,52,110)),
-            Phase("رپ فارسی ملودیک","فلو نرم و ترپ ملودیک","رپ فارسی","ملودیک",
-                listOf("Tohi","Arta","Behzad Leito","Putak","Sepehr Khalse","Amin Tijay"), Color.rgb(150,62,52)),
-            Phase("عاشقانه","پاپ فارسی احساسی","پاپ فارسی","عاشقانه",
-                listOf("Reza Bahram","Mohsen Yeganeh","Ali Abdolmaleki","Majid Razavi","Saman Jalili"), Color.rgb(140,52,84)),
-            Phase("گنگ","رپ تند و اعتراضی","رپ فارسی","گنگ",
-                listOf("Yas","Poori","Gdaal","Fadaei","Hiphopologist","Reza Pishro"), Color.rgb(46,70,58)),
-            Phase("آرام شبانه","آروم، برای آخر شب","","آرام",
-                listOf("Sami Low","Big Shaggy","Reza Bahram","Homayoun Shajarian","Mohsen Chavoshi"), Color.rgb(38,58,96)),
-            Phase("کشف تازه","بر اساس سلیقه‌ت، چیزهای جدید","","",
-                (profile?.artists?.take(8)?.map { it.first } ?: listOf("Hiphopologist","Tohi")), Color.rgb(96,74,34))
-        )
-        return all.sortedByDescending { (moodScore[it.mood] ?: 0.0) + (genreScore[it.genre] ?: 0.0) }
+        val known = tracks.count { it.tags.genre != "نامشخص" }
+        val played = tracks.count { signals.lastPlayed(it) > 0 }
+        val personalized = profile != null && profile.genres.isNotEmpty() &&
+            (known >= 8 || played >= 3 || profile.artists.size >= 3)
+        fun pct(list: List<Pair<String,Double>>, i: Int): Int {
+            val total = list.sumOf { it.second }; if (total <= 0) return 0
+            return Math.round(list.getOrNull(i)?.second?.div(total)?.times(100) ?: 0.0).toInt()
+        }
+        fun colorFor(key: String): Int {
+            val palette = listOf(
+                Color.rgb(72,52,110), Color.rgb(150,62,52), Color.rgb(140,52,84),
+                Color.rgb(46,70,58), Color.rgb(38,58,96), Color.rgb(96,74,34),
+                Color.rgb(34,84,92), Color.rgb(104,44,96))
+            return palette[Math.floorMod(key.hashCode(), palette.size)]
+        }
+        fun seedsFor(genre: String, mood: String = "", style: String = "",
+                     extra: List<String> = emptyList()): List<String> {
+            val mine = profile?.artists?.map { it.first }?.filter { a ->
+                val t = KB.tagsFor(a, "")
+                (genre.isEmpty() || t.genre == genre) &&
+                    (mood.isEmpty() || mood in t.moods || style in t.styles)
+            } ?: emptyList()
+            val mineGenre = profile?.artists?.map { it.first }
+                ?.filter { genre.isEmpty() || KB.tagsFor(it, "").genre == genre } ?: emptyList()
+            return (extra + mine + mineGenre + KB.similarArtists(genre))
+                .map { it.trim() }.filter { it.isNotBlank() && it != "نامشخص" }
+                .distinctBy { ArtistNames.primary(it) }.take(8)
+        }
+        val boxes: List<Phase>
+        if (!personalized) {
+            // New user: clearly-labelled generic discovery, replaced by
+            // personal boxes once library/plays give a real taste profile.
+            boxes = listOf(
+                Phase("شروع کشف","عمومی · چند آهنگ گوش بده تا شخصی بشه","رپ فارسی","غمگین/دپ",
+                    seedsFor("رپ فارسی","غمگین/دپ"), colorFor("start-rap")),
+                Phase("پاپ فارسی","عمومی · برای شناختن سلیقه‌ت","پاپ فارسی","عاشقانه",
+                    seedsFor("پاپ فارسی","عاشقانه"), colorFor("start-pop")),
+                Phase("آرام","عمومی · سبک‌های مختلف رو امتحان کن","","آرام",
+                    listOf("Homayoun Shajarian","Mohsen Chavoshi","Sami Low","Reza Bahram"), colorFor("start-calm")),
+                Phase("کشف عمومی","عمومی · از هر سبک کمی","","",
+                    listOf("Yas","Mohsen Yeganeh","Hiphopologist","Shadmehr Aghili"), colorFor("start-mix")))
+        } else {
+            val prof = profile!!
+            val g1 = prof.genres[0].first; val g2 = prof.genres.getOrNull(1)?.first
+            val m1 = prof.moods.getOrNull(0)?.first ?: ""
+            val m2 = prof.moods.getOrNull(1)?.first ?: ""
+            val st1 = prof.styles.getOrNull(0)?.first ?: ""
+            val topArtist = prof.artists.getOrNull(0)?.first
+            val recentArtists = tracks.filter { signals.lastPlayed(it) > 0 }
+                .sortedByDescending { signals.lastPlayed(it) }
+                .map { it.artist }.filter { it != "نامشخص" }
+                .distinctBy { ArtistNames.primary(it) }.take(6)
+            val out = mutableListOf<Phase>()
+            out += Phase(
+                if (m1.isNotBlank()) "فاز $m1" else "فاز $g1",
+                "$g1 · ${pct(prof.genres,0)}٪ سلیقه‌ت" + if (m1.isNotBlank()) " · حال‌وهوای $m1" else "",
+                g1, m1, seedsFor(g1, m1), colorFor(g1 + m1))
+            if (st1.isNotBlank()) out += Phase(
+                "$g1 $st1", "سبک $st1 · ${pct(prof.styles,0)}٪ استایلت",
+                g1, st1, seedsFor(g1, "", st1), colorFor(g1 + st1))
+            if (topArtist != null) out += Phase(
+                "رادیو $topArtist", "شبیه خواننده محبوبت، ولی تازه",
+                KB.tagsFor(topArtist, "").genre.takeIf { it != "نامشخص" } ?: g1, m1,
+                seedsFor(g1, m1, extra = listOf(topArtist)), colorFor("radio" + topArtist))
+            if (recentArtists.size >= 2) out += Phase(
+                "فاز اخیرت", "بر اساس آهنگ‌هایی که تازه گوش دادی",
+                g1, m1, (recentArtists + seedsFor(g1, m1)).distinctBy { ArtistNames.primary(it) }.take(8),
+                colorFor("recent" + recentArtists.first()))
+            if (g2 != null && pct(prof.genres,1) >= 8) out += Phase(
+                g2, "سبک دومت · ${pct(prof.genres,1)}٪ سلیقه‌ت",
+                g2, m2, seedsFor(g2, m2), colorFor(g2 + m2))
+            else if (m2.isNotBlank() && m2 != m1) out += Phase(
+                "فاز $m2", "$g1 با حال‌وهوای $m2",
+                g1, m2, seedsFor(g1, m2), colorFor(g1 + m2))
+            out += Phase("کشف تازهٔ تو", "خواننده‌های عمیق‌تر $g1 که هنوز نشنیدی",
+                g1, m1, seedsFor(g1, m1).reversed(), colorFor("discover" + g1 + (topArtist ?: "")))
+            boxes = out.distinctBy { it.name }.take(6)
+        }
+        val sig = boxes.joinToString("|") { it.name + ":" + it.seeds.take(3).joinToString(",") } +
+            "|p=$personalized"
+        if (sig != phaseLogSig) {
+            phaseLogSig = sig
+            fun arr(list: List<Pair<String,Double>>?) = JSONArray().also { a ->
+                list?.take(5)?.forEach { a.put(JSONObject().put("name", it.first)
+                    .put("pct", pct(list, list.indexOf(it)))) } }
+            Telemetry.log("phase_boxes", JSONObject()
+                .put("personalized", personalized)
+                .put("knownTracks", known).put("playedTracks", played)
+                .put("genres", arr(profile?.genres)).put("moods", arr(profile?.moods))
+                .put("styles", arr(profile?.styles))
+                .put("topArtists", JSONArray(profile?.artists?.take(5)?.map { it.first } ?: emptyList<String>()))
+                .put("boxes", JSONArray(boxes.map { it.name })))
+            Telemetry.flush()
+        }
+        return boxes
     }
     private fun openPhase(phase: Phase) {
         activePhase = phase.name; phaseTerms = phase.seeds; searchMode = false
@@ -1088,11 +1168,13 @@ class MainActivity : Activity() {
         if (!::exploreBox.isInitialized) return
         exploreBox.visibility = if (tab == 1) View.VISIBLE else View.GONE
         if (tab != 1) return
-        val sig = activePhase + "|" + tracks.size
+        val currentPhases = phases()
+        val sig = activePhase + "|" + currentPhases.joinToString("|") {
+            it.name + ":" + it.desc + ":" + it.seeds.take(3).joinToString(",") }
         if (sig == playlistSignature) return
         playlistSignature = sig
         playlistRow.removeAllViews()
-        phases().forEachIndexed { index, phase ->
+        currentPhases.forEachIndexed { index, phase ->
             val light = Color.rgb(
                 minOf(255, Color.red(phase.color) + 70),
                 minOf(255, Color.green(phase.color) + 55),
@@ -1274,6 +1356,11 @@ class MainActivity : Activity() {
             { profilePrefs().getBoolean("headphonePause",true) }) { on ->
             profilePrefs().edit().putBoolean("headphonePause",on).apply() }
         col.put(hpRow,-1); col.space(10)
+        val syncRow = toggleRow("همگام‌سازی پروفایل",
+            "بدون ثبت‌نام؛ سلیقه، لایک‌ها و تنظیمات با شناسه دستگاه روی سرور نوا ذخیره می‌شود. مسیر فایل آهنگ‌ها فرستاده نمی‌شود.",
+            { Sync.enabled(this) }) { on -> Sync.setEnabled(this, on)
+                if (on) Sync.syncAsync(this, tracks, signals) }
+        col.put(syncRow,-1); col.space(10)
         lateinit var coverRow: LinearLayout
         fun coverText() = "کیفیت کاور: " + listOf("اقتصادی","معمولی","بالا")[profilePrefs().getInt("coverQuality",1)]
         coverRow = actionRow(coverText(),"برای عوض کردن بزن") {
@@ -1298,6 +1385,7 @@ class MainActivity : Activity() {
         settingsRefresh = {
             (logRow.tag as Switch).isChecked = Telemetry.enabled()
             (hpRow.tag as Switch).isChecked = profilePrefs().getBoolean("headphonePause",true)
+            (syncRow.tag as Switch).isChecked = Sync.enabled(this)
             (coverRow.getChildAt(0) as TextView).text = coverText()
         }
         return wrap
