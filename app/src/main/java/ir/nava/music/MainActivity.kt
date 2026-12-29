@@ -1603,7 +1603,10 @@ class MainActivity : Activity() {
         tasteText = label("",13,muted)
         titles.put(heading,-1); titles.put(tasteText,-1)
         head.put(titles,0,-2,1f)
-        val logo = row().apply {
+        val logo = row(true).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val logoTop = row().apply {
             gravity = Gravity.CENTER_VERTICAL; isClickable = true
             contentDescription = "منوی نوا"
             setOnClickListener {
@@ -1614,15 +1617,19 @@ class MainActivity : Activity() {
                 openDrawer()
             }
         }
-        logo.put(label("نوا",21,accent,true)); logo.space(6)
+        logoTop.put(label("نوا",21,accent,true)); logoTop.space(6)
         logoWave = icon("wave","",accent,28)
-        logo.put(logoWave,30,44); logo.space(2)
-        pointsBadge = label("● " + faNum(Points.cached(this)),12,Color.rgb(255,196,86),true).apply {
-            gravity = Gravity.CENTER; background = box(Color.argb(45,255,196,86),14)
-            setPadding(dp(8),dp(3),dp(8),dp(3)); contentDescription = "امتیاز و گردونه شانس"
+        logoTop.put(logoWave,30,44)
+        logo.put(logoTop)
+        // compact coin badge tucked right under the logo icon
+        pointsBadge = label("● " + faNum(Points.cached(this)),10,Color.rgb(255,196,86),true).apply {
+            gravity = Gravity.CENTER; background = box(Color.argb(45,255,196,86),10)
+            setPadding(dp(6),dp(1),dp(6),dp(1)); contentDescription = "امتیاز و گردونه شانس"
             setOnClickListener { openWheel() }
         }
-        logo.put(pointsBadge)
+        val badgeRow = row().apply { gravity = Gravity.CENTER_HORIZONTAL }
+        badgeRow.put(pointsBadge)
+        logo.put(badgeRow)
         // logo is static when idle; it animates only while loading / on click
         head.put(logo)
         main.put(head,-1)
