@@ -57,6 +57,39 @@ internal object ArtistCatalog {
             .distinctBy { ArtistNames.canonTitle(it.title) }
     }
 
+    // Only use official preview references already returned by the existing
+    // Explore catalogs. This is a playback-only view, not an acquisition path.
+    internal fun validPreviewReference(raw: String): Boolean = runCatching {
+        val uri = URI(raw)
+        uri.scheme == "https" && uri.userInfo == null && (uri.port == -1 || uri.port == 443) &&
+            uri.fragment == null && uri.host?.lowercase() in setOf("audio-ssl.itunes.apple.com", "cdnt-preview.dzcdn.net") &&
+            uri.path.isNotBlank()
+    }.getOrDefault(false)
+
+    private val deezerCover = Regex("""^/images/cover/[0-9a-fA-F]{32}/[^/]+\.(?:jpe?g|png|webp)$""",RegexOption.IGNORE_CASE)
+    private fun safeCover(raw: String?): String? {
+        if (raw == null) return null
+        return imageUrl(raw) ?: safeUrl(raw,{ it == "dzcdn.net" || it.endsWith(".dzcdn.net") },deezerCover)
+            ?.takeIf { it.rawQuery == null }?.toASCIIString()
+    }
+
+    internal fun selectPreviews(artist: String, tracks: List<Track>): List<Track> = tracks
+        .filter { it.isPreview && ArtistShelf.matches(it.artist,artist) &&
+            it.title.isNotBlank() && validPreviewReference(it.uri) }
+        .distinctBy { ArtistNames.canonTitle(it.title) }
+        .map { it.copy(streamOnly = true, artworkUrl = safeCover(it.artworkUrl)) }
+
+    fun previewRows(artist: String): List<Track> {
+        // Existing Explore searches vendor-supplied metadata; it does not open
+        // the audio. The existing PlayerService is invoked only by a user's tap.
+        val queries = ArtistNames.catalogNames(artist)
+        for (q in queries) {
+            val rows = selectPreviews(artist,Explore.search(q,100))
+            if (rows.isNotEmpty()) return rows
+        }
+        return emptyList()
+    }
+
     fun load(artist: String): List<ArtistCatalogSong> {
         val key = ArtistNames.primary(artist)
         synchronized(cache) {

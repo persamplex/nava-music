@@ -383,7 +383,7 @@ class MainActivity : Activity() {
         Telemetry.log("taste_snapshot", Telemetry.profileWithSources(recentProfile(tracks, signals), tracks, signals))
         Telemetry.flush()
     }
-    private fun showDownload(t: Track) { pendingDownload(t); SongSearch.show(this, io, t) }
+    private fun showDownload(t: Track) { if (t.streamOnly) return; pendingDownload(t); SongSearch.show(this, io, t) }
     private fun shareLocal(t: Track) {
         if (t.isPreview) return
         val uri = runCatching { Uri.parse(t.uri) }.getOrNull()
@@ -1594,14 +1594,10 @@ class MainActivity : Activity() {
         hero.addView(heroColumn,FrameLayout.LayoutParams(-1,-2,Gravity.CENTER))
         content.put(hero,-1,if (resources.configuration.screenWidthDp < 340) 320 else 348)
 
-        data class ArtistSong(
-            val title: String, val artist: String, val source: String,
-            val local: Track? = null, val officialUrl: String? = null, val artwork: String? = null
-        )
         val local = tracks.filter { !it.isPreview && ArtistShelf.matches(it.artist,name) }.distinctBy { it.key }
-        val cached = suggestions.map { it.track }.filter { ArtistShelf.matches(it.artist,name) }
-        var remote = emptyList<ArtistCatalogSong>()
-        var songs = emptyList<ArtistSong>()
+        val cached = ArtistCatalog.selectPreviews(name,suggestions.map { it.track })
+        var remote = emptyList<Track>()
+        var songs = emptyList<Track>()
         val section = row(true).apply { setPadding(dp(20),dp(8),dp(20),dp(10)) }
         section.put(label("آهنگ‌ها",22,Color.WHITE,true),-1); section.space(5)
         val description = label("",13,muted).apply { maxLines = 2 }
@@ -1627,36 +1623,19 @@ class MainActivity : Activity() {
             override fun getCount() = songs.size
             override fun getItem(position: Int) = songs[position]
             override fun getItemId(position: Int) = position.toLong()
-            override fun areAllItemsEnabled() = false
-            override fun isEnabled(position: Int) =
-                songs.getOrNull(position)?.let { it.local != null || it.officialUrl != null } == true
             override fun getView(position: Int, old: View?, parent: android.view.ViewGroup): View {
                 val item = getItem(position)
+                val active = item.key == PlayerService.current?.key
                 val card = row().apply {
-                    setPadding(dp(10),dp(8),dp(10),dp(8))
-                    background = box(panel,17)
+                    setPadding(dp(9),dp(6),dp(9),dp(6)); background = box(panel,15)
                 }
                 val cover = art(12)
-                if (item.local != null) loadArt(item.local,cover,false,dp(58))
-                else {
-                    cover.setImageBitmap(Cover.placeholder(item.title,item.artist,120))
-                    item.artwork?.let { url ->
-                        loadArtistImage(url,dp(58),false) { bitmap ->
-                            if (artistDialog === dialog && bitmap != null) cover.setImageBitmap(bitmap)
-                        }
-                    }
-                }
-                card.put(cover,54,54); card.space(12)
-                card.put(row(true).apply {
-                    put(label(item.title,15,Color.WHITE,true),-1); space(3)
-                    put(label(item.source,11,muted),-1)
-                },0,-2,1f)
-                if (item.local != null) card.put(icon("play","پخش",accent,19),34,48)
-                else if (item.officialUrl != null) card.put(label("↗",21,accent,true).apply {
-                    contentDescription = "باز کردن در Apple Music"; gravity = Gravity.CENTER
-                },34,48)
+                loadArt(item,cover,false,dp(144))
+                card.put(cover,50,50); card.space(10)
+                card.put(label(item.title,15,if (active) accent else Color.WHITE,true),0,-2,1f)
+                card.put(icon("play","پخش ${item.title}",accent,19),38,48)
                 return FrameLayout(this@MainActivity).apply {
-                    setPadding(dp(16),0,dp(16),dp(7)); addView(card,FrameLayout.LayoutParams(-1,-2))
+                    setPadding(dp(16),0,dp(16),dp(6)); addView(card,FrameLayout.LayoutParams(-1,-2))
                 }
             }
         }
@@ -1666,39 +1645,24 @@ class MainActivity : Activity() {
             addHeaderView(content,null,false)
             adapter = rows
             setOnItemClickListener { _, _, index, _ ->
-                val item = songs.getOrNull(index - headerViewsCount) ?: return@setOnItemClickListener
-                val recording = item.local
-                if (recording != null) {
-                    val selected = local.indexOfFirst { it.key == recording.key }
-                    if (selected < 0) return@setOnItemClickListener
-                    exploreQueueActive = false; PlayerService.queue = local
-                    startService(Intent(context,PlayerService::class.java).setAction("play_at").putExtra("i",selected))
-                    dialog.dismiss()
-                    if (nowPlaying.visibility != View.VISIBLE) open(true)
-                } else {
-                    // Open an official product page only on user tap.
-                    val url = item.officialUrl?.let(ArtistCatalog::officialUrl) ?: return@setOnItemClickListener
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url))) }
-                        .onFailure { toast("باز کردن صفحهٔ اپل ممکن نیست.") }
-                }
+                val selected = index - headerViewsCount
+                val item = songs.getOrNull(selected) ?: return@setOnItemClickListener
+                if (item.isPreview) signals.recordKnown(item)
+                // Same playback entry point as Explore, no external page launch.
+                exploreQueueActive = false; PlayerService.queue = songs.toList()
+                startService(Intent(context,PlayerService::class.java).setAction("play_at").putExtra("i",selected))
+                dialog.dismiss()
+                if (nowPlaying.visibility != View.VISIBLE) open(true)
             }
         }
         column.put(artistList,-1,0,1f)
         fun refreshRows() {
             val seen = local.map { ArtistNames.canonTitle(it.title) }.toMutableSet()
-            songs = local.map { ArtistSong(it.title,it.artist,"روی گوشی · پخش",local=it) } +
-                (remote.map {
-                    ArtistSong(it.title,it.artist,
-                        if (it.officialUrl != null) "Apple Music · مشاهده" else "کاتالوگ اپل · اطلاعات",
-                        officialUrl=it.officialUrl,artwork=it.artworkUrl)
-                } + cached.map {
-                    ArtistSong(it.title,it.artist,"پیشنهاد اکسپلور · اطلاعات",
-                        artwork=it.artworkUrl?.let(ArtistCatalog::imageUrl))
-                }).filter {
-                    val key = ArtistNames.canonTitle(it.title)
-                    key.isNotBlank() && seen.add(key)
-                }
-            description.text = "${faNum(songs.count { it.local != null })} آهنگ روی گوشی · ${faNum(songs.count { it.local == null })} عنوان کاتالوگ"
+            songs = local + (remote + cached).filter {
+                val key = ArtistNames.canonTitle(it.title)
+                key.isNotBlank() && seen.add(key)
+            }
+            description.text = "${faNum(songs.size)} آهنگ"
             rows.notifyDataSetChanged()
         }
         var loading = false
@@ -1708,9 +1672,9 @@ class MainActivity : Activity() {
             state.visibility = View.VISIBLE
             catalogProgress.visibility = View.VISIBLE; retry.visibility = View.GONE
             state.minimumHeight = dp(43)
-            status.text = "در حال دریافت اطلاعات کاتالوگ اپل…"
+            status.text = "در حال دریافت آهنگ‌ها…"
             io.execute {
-                val found = runCatching { ArtistCatalog.load(name) }
+                val found = runCatching { ArtistCatalog.previewRows(name) }
                 handler.post {
                     if (artistDialog !== dialog || !dialog.isShowing || isDestroyed) return@post
                     loading = false; catalogProgress.visibility = View.GONE
@@ -1721,7 +1685,7 @@ class MainActivity : Activity() {
                         remote = found.getOrDefault(emptyList())
                         refreshRows()
                         state.visibility = if (remote.isEmpty()) View.VISIBLE else View.GONE
-                        if (remote.isEmpty()) status.text = "عنوان دیگری در کاتالوگ پیدا نشد."
+                        if (remote.isEmpty()) { retry.visibility = View.VISIBLE; status.text = "پیش‌نمایش دیگری پیدا نشد." }
                     }
                 }
             }
@@ -3145,7 +3109,7 @@ class MainActivity : Activity() {
             if (t.tags.genre != "نامشخص") subtitle.append("  ·  " + t.tags.genre)
             npArtist.text = subtitle
         }
-        npDownload.visibility = if (t.isPreview) View.VISIBLE else View.INVISIBLE
+        npDownload.visibility = if (t.isPreview && !t.streamOnly) View.VISIBLE else View.INVISIBLE
         npShare.visibility = if (t.isPreview) View.INVISIBLE else View.VISIBLE
         npShare.contentDescription = "اشتراک‌گذاری " + t.title
         listOf(miniPlay,npPlay).forEach {

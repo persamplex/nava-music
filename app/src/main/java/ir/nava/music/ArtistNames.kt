@@ -26,6 +26,13 @@ internal object ArtistNames {
         val token = compact(split.split(raw.replace(credit,"")).first())
         return keys[token] ?: token
     }
+    /** Query with the provider-facing canonical display name before a local alias. */
+    fun catalogNames(raw: String): List<String> {
+        val key = primary(raw)
+        val canonical = aliases.firstOrNull { primary(it.first()) == key }?.first()
+        return listOfNotNull(canonical,raw.trim().takeIf { it.isNotBlank() })
+            .distinctBy { it.lowercase() }
+    }
     fun credits(raw: String) = split.split(raw).map(::primary).filter { it.isNotBlank() }.toSet()
     /** Canonical title across sources: feat/parenthetical/version/site
         suffixes differ between iTunes and Deezer for the same song. */

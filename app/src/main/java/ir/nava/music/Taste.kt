@@ -10,7 +10,8 @@ data class Track @JvmOverloads constructor(
     val id: Long, val title: String, val artist: String, val album: String,
     val durationMs: Long, val dateAddedSec: Long, val dateModifiedSec: Long,
     val albumId: Long, val uri: String, val isPreview: Boolean = false,
-    val artworkUrl: String? = null, val catalogGenre: String? = null, val catalogId: Long = 0
+    val artworkUrl: String? = null, val catalogGenre: String? = null, val catalogId: Long = 0,
+    val streamOnly: Boolean = false
 ) {
     val tags by lazy { KB.tagsFor(artist, title, catalogGenre) }
     val key get() = if (isPreview) "pv:${artist.lowercase()}|${title.lowercase()}" else "local:$id"
