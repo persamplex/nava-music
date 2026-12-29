@@ -15,7 +15,7 @@ object Explore {
         LookupPacer.apple.acquire(!metadataOnly)
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 12000; conn.readTimeout = 12000
-        conn.setRequestProperty("User-Agent", "Nava/2.1")
+        conn.setRequestProperty("User-Agent", "Nava/2.2")
         val text = try {
             if (conn.responseCode == 429) LookupPacer.apple.throttle(conn.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L)
             conn.inputStream.bufferedReader().use { it.readText() }
@@ -66,14 +66,16 @@ object Explore {
         val preferred = artists.take(3).randomOrNull()
         return (listOfNotNull(preferred,primary.firstOrNull()) + primary.drop(1).take(2) +
             artists.take(6).shuffled() + (related + primary + artists).shuffled())
-            .distinctBy { it.lowercase() }
+            .distinctBy(ArtistNames::primary)
     }
 
     /** One independently shuffled queue per refresh. Used only by the feed worker. */
     class Feed(val genre: String, private val profile: Profile, initial: List<String>) {
         private val queries = ArrayDeque(initial)
-        private val queued = initial.map { it.lowercase() }.toMutableSet()
+        private val queued = initial.map(ArtistNames::primary).toMutableSet()
         private val pool = linkedMapOf<String,Suggestion>()
+        private val credits = mutableMapOf<String,Set<String>>()
+        private val history = ArrayDeque<Set<String>>()
         private val seen = hashSetOf<String>()
         private val ids = hashSetOf<Long>()
         private fun identity(t: Track) = SongSearch.normalize(t.key).lowercase()
@@ -95,33 +97,44 @@ object Explore {
                     (if (profile.artists.take(12).any { it.first.equals(t.artist,true) }) 2.0 else 0.0) +
                     (if (profile.moods.take(2).any { it.first in t.tags.moods }) 0.6 else 0.0) +
                     kotlin.random.Random.nextDouble(1.5)
+                credits[key] = ArtistNames.credits(t.artist)
                 pool[key] = Suggestion(t,style,score)
                 for (artist in t.artist.split(" & ",", ")) {
-                    if (artist.length in 2..80 && artist != "نامشخص" && queued.add(artist.lowercase()))
+                    if (artist.length in 2..80 && artist != "نامشخص" && queued.add(ArtistNames.primary(artist)))
                         queries.addLast(artist)
                 }
             }
         }
         fun retry(term: String) { queries.addLast(term) }
         fun nextTerm() = queries.removeFirstOrNull()
-        fun available(recent: Set<String>) = pool.values.count { it.track.key !in recent }
+        // A large catalog from one search is still just one choice.
+        fun available(recent: Set<String>): Int {
+            val used = history.flatten().toMutableSet()
+            var count = 0
+            for ((key, item) in pool) {
+                val names = credits.getValue(key)
+                if (item.track.key in recent || names.any { it in used }) continue
+                used.addAll(names)
+                count++
+            }
+            return count
+        }
+
         fun page(recent: Set<String>, limit: Int = 20): List<Suggestion> {
-            val candidates = pool.values.sortedWith(compareBy<Suggestion> { it.track.key in recent }
-                .thenByDescending { it.score }).toMutableList()
+            val candidates = pool.keys.sortedWith(compareBy<String> { pool.getValue(it).track.key in recent }
+                .thenByDescending { pool.getValue(it).score })
             val picks = mutableListOf<Suggestion>()
-            val counts = mutableMapOf<String,Int>()
-            while (picks.size < limit && candidates.isNotEmpty()) {
-                val fresh = candidates.first().track.key !in recent
-                if (!fresh && picks.isNotEmpty() && picks.first().track.key !in recent) break
-                val range = if (fresh) candidates.takeWhile { it.track.key !in recent } else candidates
-                if (picks.size >= 8 && counts.size == 1 && range.all { (counts[it.track.artist] ?: 0) >= 5 } && queries.isNotEmpty()) break
-                val next = range.minByOrNull {
-                    (counts[it.track.artist] ?: 0) + (if (it.track.artist == picks.lastOrNull()?.track?.artist) 2 else 0) - it.score*0.6
+            while (picks.size < limit) {
+                val blocked = history.flatten().toSet()
+                val key = candidates.firstOrNull { k ->
+                    k in pool && credits.getValue(k).none { it in blocked }
                 } ?: break
+                val next = pool.getValue(key)
+                if (next.track.key in recent && picks.firstOrNull()?.track?.key?.let { it !in recent } == true) break
                 picks.add(next)
-                candidates.remove(next)
-                pool.remove(identity(next.track))
-                counts[next.track.artist] = (counts[next.track.artist] ?: 0)+1
+                history.addLast(credits.remove(key)!!)
+                if (history.size > 9) history.removeFirst()
+                pool.remove(key)
             }
             return picks
         }

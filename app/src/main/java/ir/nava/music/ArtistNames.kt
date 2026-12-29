@@ -9,7 +9,7 @@ internal object ArtistNames {
         .replace('ي','ی').replace('ك','ک').replace('آ','ا'),"")
     private val aliases = listOf(
         "Amin Tijay|امین تیجی|امین تی جی", "Neemski|نمسکی|نیمسکی",
-        "Hiphopologist|هیپ هاپولوژیست|هیپهاپولوژیست", "Big Shaggy|بیگ شگی",
+        "Hiphopologist|هیپاپولوژیست|هیپ هاپولوژیست|هیپهاپولوژیست", "Big Shaggy|بیگ شگی",
         "Omid Roz|امید رز", "Amir Moadab|امیر مودب|امیر مؤدب",
         "Ho3ein|Hossein Eblis|حصین|حصین ابلیس", "Yas|یاس", "Reza Pishro|رضا پیشرو|پیشرو",
         "Shayea|شایع", "Hichkas|هیچکس", "Sorena|Ali Sorena|علی سورنا|سورنا",
@@ -26,6 +26,7 @@ internal object ArtistNames {
         val token = compact(split.split(raw.replace(credit,"")).first())
         return keys[token] ?: token
     }
+    fun credits(raw: String) = split.split(raw).map(::primary).filter { it.isNotBlank() }.toSet()
     fun same(a: String,b: String): Boolean {
         val x = primary(a)
         return x.isNotBlank() && x != "نامشخص" && x == primary(b)

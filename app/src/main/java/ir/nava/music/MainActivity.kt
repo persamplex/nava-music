@@ -391,6 +391,7 @@ class MainActivity : Activity() {
         val genre = exploreStyle
         val previous = if (append) feed else null
         if (!append && suggestions.isNotEmpty()) recent = suggestions.take(60).map { it.track.key }.toSet()
+        val previousArtists = suggestions.take(4).flatMap { ArtistNames.credits(it.track.artist) }.toSet()
         val avoid = recent
         fetching = true
         loadingMore = append
@@ -404,13 +405,13 @@ class MainActivity : Activity() {
             if (version != feedVersion) return@execute
             val session = previous ?: run {
                 val profile = recentProfile(if (genre.isEmpty()) personal else personal.filter { it.tags.genre == genre },signals)
-                Explore.Feed(genre,profile,Explore.terms(profile,genre))
+                val terms = Explore.terms(profile,genre).sortedBy { ArtistNames.primary(it) in previousArtists }
+                Explore.Feed(genre,profile,terms)
             }
             val library = KnownSongs(known)
             var requests = 0
             var ended = false
-            val minimum = if (!append) 2 else if (session.available(avoid) < 60) 1 else 0
-            while ((requests < minimum || session.available(avoid) < 20) && requests < 4) {
+            while (session.available(avoid) < 10 && requests < 4) {
                 if (version != feedVersion) return@execute
                 val term = session.nextTerm()
                 if (term == null) { ended = true; break }
@@ -421,7 +422,6 @@ class MainActivity : Activity() {
                     break
                 }
                 requests++
-                if (requests >= 2 && session.available(avoid) >= 8) break
             }
             if (version != feedVersion) return@execute
             val page = session.page(avoid)
