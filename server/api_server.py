@@ -31,7 +31,7 @@ def db():
 
 WHEEL_REWARDS = [1, 2, 3, 5, 2, 10, 3, 20]
 WHEEL_WEIGHTS = [28, 24, 18, 10, 12, 4, 3, 1]
-WELCOME_POINTS = 10
+WELCOME_POINTS = 0
 
 def tehran_now():
     return datetime.now(TEHRAN) if TEHRAN else datetime.utcnow() + timedelta(hours=3, minutes=30)
@@ -41,12 +41,20 @@ def wheel_state(c, device):
     nxt = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=TEHRAN) if TEHRAN else now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
     row = c.execute("SELECT balance FROM points WHERE device_hash=?", (device,)).fetchone()
     if row is None:
-        c.execute("INSERT INTO points VALUES(?,?,?)", (device, WELCOME_POINTS, int(time.time())))
-        c.execute("INSERT INTO point_ledger(device_hash,delta,reason,ref,created_at) VALUES(?,?,?,?,?)",
-                  (device, WELCOME_POINTS, "welcome", today, int(time.time())))
-        balance = WELCOME_POINTS
+        c.execute("INSERT INTO points VALUES(?,?,?)", (device, 0, int(time.time())))
+        balance = 0
     else:
         balance = int(row[0])
+        gift = c.execute("SELECT COALESCE(SUM(delta),0) FROM point_ledger WHERE device_hash=? AND reason='welcome' AND delta>0", (device,)).fetchone()[0]
+        reversed_gift = c.execute("SELECT COALESCE(SUM(-delta),0) FROM point_ledger WHERE device_hash=? AND reason='welcome_reversal'", (device,)).fetchone()[0]
+        remaining_gift = max(0, int(gift) - int(reversed_gift))
+        if remaining_gift:
+            reversal = min(balance, remaining_gift)
+            balance -= reversal
+            c.execute("UPDATE points SET balance=?, updated_at=? WHERE device_hash=?",
+                      (balance, int(time.time()), device))
+            c.execute("INSERT INTO point_ledger(device_hash,delta,reason,ref,created_at) VALUES(?,?,?,?,?)",
+                      (device, -reversal, "welcome_reversal", today, int(time.time())))
     spin = c.execute("SELECT reward,segment,claim_id,created_at FROM wheel_spins WHERE device_hash=? AND spin_date=?",
                      (device, today)).fetchone()
     return {

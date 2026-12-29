@@ -1825,6 +1825,7 @@ class MainActivity : Activity() {
             searchOverlay.setPadding(dp(16), top + dp(10), dp(16), bottom)
             drawerPanel.setPadding(dp(20), top + dp(18), dp(20), bottom + dp(18))
             settingsPage.setPadding(0, top, 0, bottom)
+            wheelPage.setPadding(0, top, 0, bottom)
             nowPlaying.setPadding(dp(16), top, dp(16), bottom + dp(12))
             insets
         }
