@@ -35,6 +35,11 @@ class MainActivity : Activity() {
     private lateinit var tasteText: TextView
     private lateinit var heading: TextView
     private lateinit var filters: LinearLayout
+    private lateinit var filtersBar: HorizontalScrollView
+    private var lastFingerprint = ""
+    private var lastKnownCount = -1
+    private var retriedMissed = false
+    private var renderQueued = false
     private lateinit var exploreBox: LinearLayout
     private lateinit var skeletonBox: LinearLayout
     private lateinit var skeletonWave: WaveformView
@@ -185,15 +190,37 @@ class MainActivity : Activity() {
                                 if (PlayerService.current?.key in changes.keys) refreshPlayerUi()
                             }
                             searchNext()
-                            updateStates()
-                            if (changed || lookupFilter != null) render()
+                            // only the finished jobs' states changed: no
+                            // full 1700-track recompute + render per lookup
+                            if (jobs.isNotEmpty()) {
+                                val m = states.toMutableMap()
+                                jobs.forEach { m[it.key] = catalog.state(it, null) }
+                                states = m
+                            }
+                            if (changed || lookupFilter != null) queueRender()
                             else { status(); adapter.notifyDataSetChanged() }
                         }
                     }
                 }
             }
         }
-        if (activeArtists.isEmpty()) handler.postDelayed(step,60000)
+        if (activeArtists.isEmpty()) {
+            // full round done: no-result/unknown tracks get another try
+            // (fresh known metadata may match now), once per scan
+            if (!retriedMissed && catalog.enabled && originals.isNotEmpty()) {
+                retriedMissed = true
+                val snapshot = originals
+                lookupPool.execute {
+                    val n = runCatching { catalog.retryMissed(snapshot) }.getOrDefault(0)
+                    if (n > 0) {
+                        Telemetry.log("unknown_retry", JSONObject().put("count", n))
+                        Telemetry.flush()
+                        handler.post { if (!isDestroyed) { rebuildBatches(); searchNext() } }
+                    }
+                }
+            }
+            handler.postDelayed(step,60000)
+        }
         else {
             updateStates()
             if (tab == 0) {
@@ -272,15 +299,15 @@ class MainActivity : Activity() {
                     }
                 }.getOrNull()
                 if (path != null) android.media.MediaScannerConnection.scanFile(applicationContext,
-                    arrayOf(path),null) { _,_ -> handler.post { if (!isDestroyed) scan() } }
-                handler.postDelayed({ if (!isDestroyed) scan() },1200)
+                    arrayOf(path),null) { _,_ -> handler.post { if (!isDestroyed) scan(force = true) } }
+                handler.postDelayed({ if (!isDestroyed) scan(force = true) },1200)
             }
         }
     }
     private val observer = object: ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
             handler.removeCallbacks(update)
-            handler.postDelayed(update,650)
+            handler.postDelayed(update,2500)
         }
     }
     private val tick = object: Runnable {
@@ -324,14 +351,32 @@ class MainActivity : Activity() {
         requestAudioPermission()
         Updater.check(this)
     }
+    private var watchdogAt = 0L
+    private val watchdog = object : Runnable {
+        override fun run() {
+            val now = System.currentTimeMillis()
+            if (watchdogAt > 0 && now - watchdogAt > 1200) {
+                // main thread was blocked >~200ms beyond the 1s heartbeat
+                Telemetry.log("main_block", JSONObject()
+                    .put("blockedMs", now - watchdogAt - 1000).put("tab", tab)
+                    .put("scanning", scanning).put("fetching", fetching))
+                Telemetry.flush()
+            }
+            watchdogAt = now
+            handler.postDelayed(this, 1000)
+        }
+    }
     override fun onResume() {
         super.onResume()
         visible = true
+        watchdogAt = System.currentTimeMillis()
+        handler.removeCallbacks(watchdog); handler.postDelayed(watchdog, 1000)
         refreshPlayerUi()
         handler.post(tick)
         if (hasAudio()) watch()
     }
     override fun onPause() {
+        handler.removeCallbacks(watchdog)
         handler.removeCallbacks(tick)
         visible = false
         handler.removeCallbacks(step)
@@ -417,7 +462,7 @@ class MainActivity : Activity() {
         PlayerService.removeLocal(uri.toString())
         refreshPlayerUi()
         toast("آهنگ از گوشی حذف شد")
-        scan()
+        scan(force = true)
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
@@ -440,63 +485,102 @@ class MainActivity : Activity() {
     /** A song the user downloaded/liked/played from explore must be
         recognised in the local library with that known metadata,
         even if its filename says nothing (e.g. Hunt -> Big Shaggy). */
+    private val featTail = Regex("""(?i)\b(feat|ft|featuring)\b.*""")
     private fun enrichKnown(local: List<Track>): List<Track> {
         val known = runCatching { signals.knownTracks() }.getOrDefault(emptyList())
             .filter { it.title.isNotBlank() && it.artist.isNotBlank() }
         if (known.isEmpty()) return local
         fun norm(v: String) = ArtistNames.compact(
-            v.replace(Regex("(?i)\\b(feat|ft|featuring)\\b.*"), ""))
+            Library.stripSiteSuffix(v).replace(featTail, ""))
+        val prepared = known.map { Triple(it, norm(it.title), ArtistNames.primary(it.artist)) }
+        val byTitle = prepared.groupBy { it.second }
         return local.map { t ->
-            if (t.artist != "نامشخص" && t.tags.genre != "نامشخص") return@map t
+            if (t.artist != "نامشخص" && t.tags.genre != "نامشخص" &&
+                !t.artist.contains(" - ")) return@map t
             val titleN = norm(t.title); val artistN = norm(t.artist)
-            val hit = known.firstOrNull { k ->
-                val kt = norm(k.title); val ka = ArtistNames.primary(k.artist)
-                val titleMatch = kt.isNotBlank() && titleN.isNotBlank() &&
-                    (kt == titleN || (kt.length >= 3 && titleN.contains(kt)) ||
-                     (titleN.length >= 3 && kt.contains(titleN)))
+            val combined = titleN + artistN
+            val candidates = (byTitle[titleN] ?: emptyList()) + prepared.filter {
+                it.second.length >= 3 && combined.contains(it.second) &&
+                    combined.contains(it.third)
+            }
+            val hit = candidates.firstOrNull { (_, kt, ka) ->
+                val titleMatch = kt.isNotBlank() && (kt == titleN ||
+                    (kt.length >= 3 && combined.contains(kt)))
                 val artistMatch = t.artist == "نامشخص" ||
-                    ArtistNames.primary(t.artist) == ka || artistN.contains(ka) ||
-                    titleN.contains(ka)
+                    ArtistNames.primary(t.artist) == ka || combined.contains(ka)
                 titleMatch && artistMatch
-            } ?: return@map t
+            }?.first ?: return@map t
             t.copy(artist = hit.artist,
-                title = if (t.title == "نامشخص" || norm(t.title).contains(ArtistNames.primary(hit.artist)))
-                    hit.title else t.title,
+                title = if (t.title == "نامشخص" || titleN.contains(ArtistNames.primary(hit.artist)) ||
+                    t.title.contains(" - ")) hit.title else t.title,
                 catalogGenre = hit.genre.takeIf { it.isNotBlank() && it != "نامشخص" }
                     ?: t.catalogGenre)
         }
     }
-    private fun scan(reset: Boolean = false) {
+    private fun scan(reset: Boolean = false, force: Boolean = false) {
         if (!hasAudio()) { requestAudioPermission(); return }
-        if (scanning) { rescan = true; return }
+        if (scanning) { if (force || reset) rescan = true; return }
         scanning = true
         if (reset) { likedOnly = false; filter = ""; lookupFilter = null }
         status()
         io.execute {
-            val result = runCatching { Library.read(this) }
+            // repeat scans (every resume, observer bursts: 77 in logs) are
+            // skipped when the library fingerprint + known metadata are
+            // unchanged; a forced scan (pull, download, delete) always runs
+            val fp = Library.fingerprint(this)
+            val knownCount = runCatching { signals.knownTracks().size }.getOrDefault(0)
+            if (!force && !reset && tracks.isNotEmpty() && fp.isNotEmpty() &&
+                fp == lastFingerprint && knownCount == lastKnownCount) {
+                handler.post {
+                    scanning = false
+                    if (!isDestroyed && rescan) { rescan = false; scan(force = true) }
+                    else if (!isDestroyed) status()
+                }
+                return@execute
+            }
+            val result = runCatching {
+                val enriched = enrichKnown(Library.read(this))
+                val mapped = enriched.map(catalog::cached)
+                val newStates = enriched.associate {
+                    it.key to catalog.state(it, null) }
+                val newBatches = enriched.filter {
+                    catalog.pending(it) && catalog.batchDue(it.artist) }
+                    .groupBy { it.artist }.values.filter { it.size >= 3 }
+                    .sortedByDescending { it.size }
+                // telemetry shares + taste profile: computed here, not on main
+                Telemetry.log("library_scan", JSONObject()
+                    .put("count", enriched.size)
+                    .put("genres", Telemetry.shares(enriched.groupingBy { t -> t.tags.genre }.eachCount()
+                        .entries.map { e -> e.key to e.value.toDouble() }.sortedByDescending { e -> e.second }, 12))
+                    .put("unknownPct", if (enriched.isEmpty()) 0 else Math.round(
+                        enriched.count { t -> t.tags.genre == "نامشخص" } * 1000.0 / enriched.size) / 10.0)
+                    .put("topArtists", Telemetry.shares(enriched.groupingBy { t -> ArtistNames.primary(t.artist) }
+                        .eachCount().entries.map { e -> e.key to e.value.toDouble() }
+                        .sortedByDescending { e -> e.second }, 10)))
+                Library.lastStats?.let { Telemetry.log("local_scan", it) }
+                Telemetry.log("taste_snapshot",
+                    Telemetry.profileWithSources(recentProfile(mapped, signals), mapped, signals))
+                Telemetry.flush()
+                listOf(enriched, mapped, newStates, newBatches)
+            }
             handler.post {
                 if (isDestroyed) return@post
                 scanning = false
-                result.onSuccess { raw ->
-                    val it = enrichKnown(raw)
-                    originals = it
-                    rebuildBatches()
-                    tracks = it.map(catalog::cached)
-                    updateStates()
+                result.onSuccess { parts ->
+                    @Suppress("UNCHECKED_CAST")
+                    val enriched = parts[0] as List<Track>
+                    @Suppress("UNCHECKED_CAST")
+                    val mapped = parts[1] as List<Track>
+                    @Suppress("UNCHECKED_CAST")
+                    states = parts[2] as Map<String, LookupState>
+                    @Suppress("UNCHECKED_CAST")
+                    batches = parts[3] as List<List<Track>>
+                    lastFingerprint = fp; lastKnownCount = knownCount
+                    retriedMissed = false
+                    originals = enriched
+                    tracks = mapped
                     suggestions = removeLocal(suggestions)
-                    Telemetry.log("library_scan", JSONObject()
-                        .put("count", it.size)
-                        .put("genres", Telemetry.shares(it.groupingBy { t -> t.tags.genre }.eachCount()
-                            .entries.map { e -> e.key to e.value.toDouble() }.sortedByDescending { e -> e.second }, 12))
-                        .put("unknownPct", if (it.isEmpty()) 0 else Math.round(
-                            it.count { t -> t.tags.genre == "نامشخص" } * 1000.0 / it.size) / 10.0)
-                        .put("topArtists", Telemetry.shares(it.groupingBy { t -> ArtistNames.primary(t.artist) }
-                            .eachCount().entries.map { e -> e.key to e.value.toDouble() }
-                            .sortedByDescending { e -> e.second }, 10)))
-                    Library.lastStats?.let { Telemetry.log("local_scan", it) }
-                    Telemetry.log("taste_snapshot", Telemetry.profileWithSources(recentProfile(tracks, signals), tracks, signals))
-                    Telemetry.flush()
-                    if (visible && it.isNotEmpty() && !catalog.asked) onlineOptions()
+                    if (visible && enriched.isNotEmpty() && !catalog.asked) onlineOptions()
                     searchNext()
                 }.onFailure {
                     Telemetry.log("error", JSONObject().put("where", "library_scan")
@@ -504,7 +588,7 @@ class MainActivity : Activity() {
                     toast("خواندن آهنگ‌ها ممکن نشد")
                 }
                 render(reset && tab == 0)
-                if (rescan) { rescan = false; scan() }
+                if (rescan) { rescan = false; scan(force = true) }
             }
         }
     }
@@ -783,7 +867,7 @@ class MainActivity : Activity() {
         card.put(icon("compass","جست‌وجو",muted,20), 30, 48)
         card.put(label("جست‌وجوی آهنگ یا خواننده…", 15, muted), 0, 48, 1f)
         exploreBox.put(FrameLayout(this).apply {
-            setPadding(dp(16), dp(4), dp(16), dp(8)); addView(card, -1, -2)
+            setPadding(dp(16), dp(2), dp(16), dp(8)); addView(card, -1, -2)
         }, -1)
         playlistRow = row().apply { setPadding(dp(16), dp(2), dp(16), dp(10)) }
         exploreBox.put(HorizontalScrollView(this).apply {
@@ -900,7 +984,7 @@ class MainActivity : Activity() {
     private fun buildUi() {
         val root = FrameLayout(this).apply { setBackgroundColor(bg); layoutDirection = View.LAYOUT_DIRECTION_RTL }
         val main = row(true)
-        val head = row().apply { setPadding(dp(21),dp(12),dp(21),dp(8)) }
+        val head = row().apply { setPadding(dp(21),dp(6),dp(21),dp(2)) }
         val titles = row(true).apply { setPadding(dp(10),0,0,0) }
         heading = label("",27,Color.WHITE,true)
         tasteText = label("",13,muted)
@@ -910,9 +994,10 @@ class MainActivity : Activity() {
         head.space(6); head.put(icon("wave","",accent,28),30,44)
         main.put(head,-1)
         filters = row().apply { setPadding(dp(16),0,dp(16),0) }
-        main.put(HorizontalScrollView(this).apply {
+        filtersBar = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false; addView(filters)
-        },-1,52)
+        }
+        main.put(filtersBar,-1,52)
         exploreBox = row(true).apply { visibility = View.GONE }
         buildExploreBox()
         main.put(exploreBox,-1)
@@ -1106,6 +1191,13 @@ class MainActivity : Activity() {
             }
         }
     }
+    /** Lookup completions arrive in bursts; rebuilding chips/list each
+        time was main-thread churn. Coalesce to at most ~3 renders/sec. */
+    private fun queueRender() {
+        if (renderQueued) return
+        renderQueued = true
+        handler.postDelayed({ renderQueued = false; if (!isDestroyed) render() }, 350)
+    }
     private var lastTab = -1
     private var lastItemClickAt = 0L
     private var shownErrorKey: String? = null
@@ -1155,6 +1247,10 @@ class MainActivity : Activity() {
             val scroller = filters.parent as HorizontalScrollView
             scroller.post { scroller.scrollTo(filters.width,0) }
         }
+        // in explore the chip row is empty: its 52dp was the big blank
+        // gap above the search box in the screenshot
+        if (::filtersBar.isInitialized)
+            filtersBar.visibility = if (tab == 1 && !feedError) View.GONE else View.VISIBLE
         refreshExploreBox()
         status()
         adapter.notifyDataSetChanged()
@@ -1508,6 +1604,7 @@ class MainActivity : Activity() {
         override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
     }
     private val missing = mutableSetOf<String>()
+    private val coverInFlight = mutableSetOf<String>()
     private fun paintNpBackground(t: Track, bmp: Bitmap?) {
         if (npBgKey == t.key && bmp == null) return
         val source = bmp ?: Cover.placeholder(t.title, t.artist)
@@ -1550,7 +1647,8 @@ class MainActivity : Activity() {
         // progressive: any smaller cached copy first, else light placeholder (no main-thread heavy draw)
         val smaller = artCache[t.key + "@" + dp(168)] ?: artCache[t.key + "@" + dp(144)]
         iv.setImageBitmap(smaller ?: Cover.placeholder(t.title, t.artist, 192))
-        if (cacheKey in missing) return
+        if (cacheKey in missing || cacheKey in coverInFlight) return
+        coverInFlight.add(cacheKey)
         io.execute {
             val coverStart = System.currentTimeMillis()
             var bmp: Bitmap? = null
@@ -1586,7 +1684,8 @@ class MainActivity : Activity() {
                 .put("loads", coverLoads).put("avgMs", coverMs / coverLoads)
                 .put("missing", coverMissing).put("cacheKB", artCache.size())
                 .put("target", target))
-            if (bmp == null) handler.post { missing.add(cacheKey) } else artCache.put(cacheKey, bmp)
+            if (bmp == null) handler.post { missing.add(cacheKey); coverInFlight.remove(cacheKey) }
+            else { artCache.put(cacheKey, bmp); handler.post { coverInFlight.remove(cacheKey) } }
             if (bmp != null) handler.post {
                 if (isDestroyed) return@post
                 if (iv.tag == cacheKey) {

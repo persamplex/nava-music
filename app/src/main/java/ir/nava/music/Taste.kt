@@ -42,9 +42,14 @@ object KB {
         "اعتراضی" to listOf("اعتراض", "آزادی", "خیابان", "جنگ", "freedom", "street", "war")
     )
 
-    fun cleanArtist(raw: String): String =
-        raw.replace(Regex("^\\s*\\d{1,3}[\\s._-]+"), "").replace("_", " ").trim()
-            .ifBlank { "نامشخص" }
+    fun cleanArtist(raw: String): String {
+        var s = raw.replace(Regex("^\\s*\\d{1,3}[\\s._-]+"), "").replace("_", " ").trim()
+        s = Library.stripSiteSuffix(s)
+        // polluted combined field "Big Shaggy - Hunt - نیک موزیک" -> artist only
+        val segs = s.split(Regex("""\s*[-–—|]\s*""")).filter { it.isNotBlank() }
+        if (segs.size >= 2 && isKnownArtist(segs.first())) s = segs.first()
+        return s.ifBlank { "نامشخص" }
+    }
 
     private val punctuation = Regex("""[^\p{L}\p{N}]+""")
     private fun norm(s: String) = punctuation.replace(s.lowercase().replace('ي','ی')
@@ -174,29 +179,29 @@ class Signals(ctx: Context) {
     private fun entry(key: String): JSONObject = data.optJSONObject(key) ?: JSONObject().also { data.put(key, it) }
     private fun save() = prefs.edit().putString("s", data.toString()).apply()
 
-    fun bump(key: String, field: String, by: Double = 1.0) {
+    @Synchronized fun bump(key: String, field: String, by: Double = 1.0) {
         val e = entry(key); e.put(field, e.optDouble(field, 0.0) + by)
         val now = System.currentTimeMillis()
         if (field == "plays") e.put("playedAt",now)
         e.put("last",now)
         save()
     }
-    fun setLiked(key: String, liked: Boolean) { setRating(key, if (liked) 1 else 0) }
-    fun isLiked(key: String) = rating(key) > 0
+    @Synchronized fun setLiked(key: String, liked: Boolean) { setRating(key, if (liked) 1 else 0) }
+    @Synchronized fun isLiked(key: String) = rating(key) > 0
     /** +1 like, -1 dislike, 0 none. Old heart "liked" state migrates to +1. */
-    fun rating(key: String): Int {
+    @Synchronized fun rating(key: String): Int {
         val e = data.optJSONObject(key) ?: return 0
         if (e.has("rating")) return e.optInt("rating", 0)
         return if (e.optBoolean("liked", false)) 1 else 0
     }
-    fun setRating(key: String, value: Int) {
+    @Synchronized fun setRating(key: String, value: Int) {
         val e = entry(key); e.put("rating", value); e.put("liked", value > 0)
         e.put("last", System.currentTimeMillis()); save()
     }
-    fun isDisliked(key: String) = rating(key) < 0
-    fun artistDislikes(artist: String): Double =
+    @Synchronized fun isDisliked(key: String) = rating(key) < 0
+    @Synchronized fun artistDislikes(artist: String): Double =
         data.optJSONObject("artist:" + ArtistNames.primary(artist))?.optDouble("dislikeArtist", 0.0) ?: 0.0
-    fun bumpArtistDislike(artist: String, by: Double) {
+    @Synchronized fun bumpArtistDislike(artist: String, by: Double) {
         if (artist.isBlank() || artist == "نامشخص") return
         bump("artist:" + ArtistNames.primary(artist), "dislikeArtist", by)
     }
@@ -204,7 +209,7 @@ class Signals(ctx: Context) {
     /** Downloaded songs are full taste: strongest signal, stored as taste entries. */
     data class Downloaded(val artist: String, val genre: String, val moods: List<String>,
                           val styles: List<String>, val at: Long, val title: String = "")
-    fun recordDownload(t: Track) {
+    @Synchronized fun recordDownload(t: Track) {
         val arr = data.optJSONArray("downloaded") ?: org.json.JSONArray().also { data.put("downloaded", it) }
         // replace same artist+title-ish entry instead of stacking duplicates
         val canon = ArtistNames.primary(t.artist)
@@ -221,7 +226,7 @@ class Signals(ctx: Context) {
         setRating(t.key, 1)
         save()
     }
-    fun downloaded(): List<Downloaded> {
+    @Synchronized fun downloaded(): List<Downloaded> {
         val arr = data.optJSONArray("downloaded") ?: return emptyList()
         fun list(o: JSONObject, k: String): List<String> {
             val a = o.optJSONArray(k) ?: return emptyList()
@@ -236,7 +241,7 @@ class Signals(ctx: Context) {
 
     /** Remember metadata of explore/search tracks the user engaged with,
         so the same song downloaded to the phone is recognised locally. */
-    fun recordKnown(t: Track) {
+    @Synchronized fun recordKnown(t: Track) {
         if (t.title.isBlank() || t.artist.isBlank() || t.artist == "نامشخص") return
         val arr = data.optJSONArray("known") ?: org.json.JSONArray().also { data.put("known", it) }
         val canon = ArtistNames.primary(t.artist)
@@ -251,7 +256,7 @@ class Signals(ctx: Context) {
         while (arr.length() > 300) arr.remove(0)
         save()
     }
-    fun knownTracks(): List<Downloaded> {
+    @Synchronized fun knownTracks(): List<Downloaded> {
         val out = downloaded().toMutableList()
         val arr = data.optJSONArray("known") ?: return out
         fun list(o: JSONObject, k: String): List<String> {
@@ -267,7 +272,7 @@ class Signals(ctx: Context) {
     }
 
     /** Source breakdown for taste logs: how much each signal family contributes. */
-    fun sourceStats(tracks: List<Track>): Map<String, Double> {
+    @Synchronized fun sourceStats(tracks: List<Track>): Map<String, Double> {
         var library = 0.0; var plays = 0.0; var repeatStay = 0.0
         var likes = 0.0; var dislikes = 0.0; var skips = 0.0
         for (t in tracks) {
@@ -286,15 +291,15 @@ class Signals(ctx: Context) {
             "repeatStay" to repeatStay, "likes" to likes, "dislikes" to dislikes,
             "skips" to skips, "downloads" to downloaded().size * 5.0)
     }
-    fun isDismissed(key: String) = (data.optJSONObject(key)?.optDouble("dismiss", 0.0) ?: 0.0) > 0
+    @Synchronized fun isDismissed(key: String) = (data.optJSONObject(key)?.optDouble("dismiss", 0.0) ?: 0.0) > 0
 
     /** وزن سلیقه یک آهنگ: تازگی فایل × (پخش + تکمیل + ریپیت/ماندن + لایک − رد کردن) */
-    fun lastPlayed(t: Track): Long {
+    @Synchronized fun lastPlayed(t: Track): Long {
         val e = data.optJSONObject(t.key) ?: return 0L
         if (e.optDouble("plays",0.0) <= 0) return 0L
         return e.optLong("playedAt",e.optLong("last",0L))
     }
-    fun weight(t: Track): Double {
+    @Synchronized fun weight(t: Track): Double {
         val now = System.currentTimeMillis() / 1000
         val fileTime = max(t.dateAddedSec, t.dateModifiedSec)
         val ageDays = if (fileTime > 0) max(0.0, (now - fileTime) / 86400.0) else 365.0

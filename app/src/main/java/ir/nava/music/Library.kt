@@ -20,6 +20,14 @@ object Library {
     private val uuidRe = Regex("""(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$""")
     private val genericNames = setOf("ahang jadid", "آهنگ جدید", "new song", "unknown",
         "untitled", "track", "demo", "test", "نامشخص", "music", "song")
+    // site tags glued to names: "Big Shaggy - Hunt - نیک موزیک", "… | رز موزیک"
+    private val siteWords = Regex("""(?i)(موزیک|music|دانلود|download|آهنگ جدید|ahang|ترانه|سایت|site|رادیو جوان|radio ?javan|نیک|رز|آپ|nex1|upmusics?|melovaz|musicdel|cafeh|viral)""")
+    fun stripSiteSuffix(raw: String): String {
+        var parts = raw.split(Regex("""\s*[-–—|]\s*""")).map { it.trim() }.filter { it.isNotBlank() }
+        while (parts.size > 1 && siteWords.containsMatchIn(parts.last()) &&
+            !KB.isKnownArtist(parts.last())) parts = parts.dropLast(1)
+        return parts.joinToString(" - ").ifBlank { raw.trim() }
+    }
     fun cleanName(raw: String): String = raw
         .replace(siteTag, " ").replace(siteConcat, " ")
         .replace(spam, " ").replace(emptyRe, " ")
@@ -28,9 +36,9 @@ object Library {
     fun names(filename: String): Pair<String,String> {
         var clean = filename.replace(extRe,"").replace(tsRe,"")
         if (uuidRe.matches(clean.trim())) return "نامشخص" to "نامشخص"
-        clean = cleanName(clean.replace('.', ' '))
+        clean = stripSiteSuffix(cleanName(clean.replace('.', ' '))
             .replace(numRe,"").replace(suffix,"").replace(ahangRe,"")
-            .replace(wsRe," ").trim(' ','-','|','–','—')
+            .replace(wsRe," ").trim(' ','-','|','–','—'))
         clean = cleanName(clean)
         if (clean.isBlank() || clean.lowercase() in genericNames) return "نامشخص" to "نامشخص"
         val parts = clean.split(splitRe,limit=2)
@@ -40,7 +48,11 @@ object Library {
             else -> parts
         }
         if (split.size == 2) {
-            var a = cleanName(split.first()); var t = cleanName(split.last().replace('-', ' '))
+            var a = cleanName(stripSiteSuffix(split.first()))
+            var t = cleanName(stripSiteSuffix(split.last().replace('-', ' ')))
+            // "Artist - Title - Site" or a polluted combined artist field
+            val segs = clean.split(Regex("""\s*[-–—|]\s*""")).filter { it.isNotBlank() }
+            if (segs.size >= 3 && KB.isKnownArtist(segs.first())) { a = cleanName(segs.first()); t = cleanName(segs[1]) }
             // generic title parsed as artist, or reversed title-artist
             if (a.lowercase() in genericNames) a = "نامشخص"
             if (t.lowercase() in genericNames) t = "نامشخص"
@@ -60,6 +72,16 @@ object Library {
     private val featRe = Regex("""(?i)[\(\[]?\s*(?:feat\.?|ft\.?|featuring)\s+([^\)\]]+)[\)\]]?""")
     private fun meta(v: String?) = v?.trim()?.takeIf {
         it.isNotBlank() && !it.equals("<unknown>", true) && it != "نامشخص" && it.length < 120 }
+    /** Cheap change fingerprint so repeat scans (every resume / observer
+        burst) skip the full 1700-track read when nothing changed. */
+    fun fingerprint(context: Context): String = try {
+        context.contentResolver.query(Audio.EXTERNAL_CONTENT_URI,
+            arrayOf("COUNT(*)","MAX(date_modified)","MAX(date_added)","MAX(_id)"),
+            "(is_music != 0 OR (is_alarm=0 AND is_ringtone=0 AND is_notification=0 AND is_podcast=0))",
+            null, null)?.use { c ->
+            if (c.moveToFirst()) "${c.getLong(0)}:${c.getLong(1)}:${c.getLong(2)}:${c.getLong(3)}" else ""
+        } ?: ""
+    } catch (e: Exception) { "" }
     fun read(context: Context): List<Track> {
         val t0 = System.nanoTime()
         fun ms(from: Long) = (System.nanoTime() - from) / 1_000_000
@@ -84,7 +106,9 @@ object Library {
             val iTitle = c.getColumnIndex(Audio.TITLE); val iArtist = c.getColumnIndex(Audio.ARTIST)
             val iAlbum = c.getColumnIndex(Audio.ALBUM); val iAlbumArtist = c.getColumnIndex(Audio.ALBUM_ARTIST)
             val iGenre = c.getColumnIndex("genre")
+            var row = 0
             while (c.moveToNext()) {
+                if (++row % 200 == 0) Thread.yield() // stay off the UI's CPU
                 val id = c.getLong(0); val modified = c.getLong(4); val albumId = c.getLong(5)
                 if (albumId > 0) coverPresent++
                 val cacheKey = "$id:$modified"

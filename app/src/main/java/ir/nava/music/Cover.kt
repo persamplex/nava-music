@@ -26,7 +26,9 @@ object Cover {
         intArrayOf(0xFF2EE6A8.toInt(), 0xFF06402E.toInt()),
         intArrayOf(0xFFE5484D.toInt(), 0xFF4A0E12.toInt())
     )
-    private val cache = mutableMapOf<String, Bitmap>()
+    // bounded + thread-safe: placeholder is drawn on the main thread during
+    // list binds and from io threads for the player background
+    private val cache = android.util.LruCache<String, Bitmap>(96)
 
     fun paletteFor(seed: String): IntArray =
         palettes[(seed.lowercase().hashCode() and Int.MAX_VALUE) % palettes.size]
@@ -48,20 +50,20 @@ object Cover {
         paint.color = Color.argb(120,12,8,29)
         c.drawCircle(196f,126f,121f,paint)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.6f
-        for (i in 0..46) {
-            paint.color = Color.argb(60 + i*3,255,235,213)
+        paint.strokeWidth = 2.2f
+        // cheap wave lines only: this runs during list binds (ANR source)
+        for (i in 0..16) {
+            paint.color = Color.argb(70 + i*7,255,235,213)
             val path = Path()
-            path.moveTo(-90f,58f+i*5)
-            path.cubicTo(105f,340f-i*4,174f,-120f+i*8,390f,104f+i*4)
+            path.moveTo(-90f,70f+i*13)
+            path.cubicTo(105f,320f-i*10,174f,-60f+i*18,390f,120f+i*10)
             c.drawPath(path,paint)
         }
         paint.style = Paint.Style.FILL
         paint.color = Color.rgb(255,235,203)
         c.drawCircle(114f,106f,24f,paint)
         c.restore()
-        if (cache.size > 120) cache.clear()
-        cache[key] = bmp
+        cache.put(key, bmp)
         return bmp
     }
 

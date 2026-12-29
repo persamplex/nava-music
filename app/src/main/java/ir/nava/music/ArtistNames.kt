@@ -2,7 +2,7 @@ package ir.nava.music
 
 internal object ArtistNames {
     private val punctuation = Regex("""[^\p{L}\p{N}]+""")
-    private val split = Regex("""(?i)\s*(?:[,،&/+;]|(?:\s+(?:x|و|featuring|feat|ft)\.?\s+))\s*""")
+    private val split = Regex("""(?i)\s*(?:[,،&/+;]|\s+[-–—|]\s+|(?:\s+(?:x|و|featuring|feat|ft)\.?\s+))\s*""")
     private val credit = Regex("""(?i)(?:^|[\s(\[])(?:feat\.?|ft\.?|featuring)\s+.*""")
     private val quality = Regex("""(?i)[\s(\[-]+(?:128|192|256|320)(?:kbps)?[)\]]?$""")
     fun compact(s: String) = punctuation.replace(SongSearch.normalize(s).lowercase()

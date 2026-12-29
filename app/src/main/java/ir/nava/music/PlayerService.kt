@@ -5,9 +5,17 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.session.MediaSession
@@ -63,11 +71,83 @@ class PlayerService : Service() {
     private var generation = 0
     private var lastPlayAt = 0L
     private var lastToggleAt = 0L
+    // headphone safety: disconnect/focus-loss pauses instantly and never
+    // auto-resumes on reconnect; only an explicit play press resumes
+    private var wantPlay = false
+    private var pausedByDisconnect = false
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ->
+                pauseForDisconnect("audio_focus_loss")
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                try { player?.setVolume(0.2f, 0.2f) } catch (e: Exception) {}
+            AudioManager.AUDIOFOCUS_GAIN ->
+                // restore volume only; NEVER auto-resume after a disconnect
+                try { player?.setVolume(1f, 1f) } catch (e: Exception) {}
+        }
+    }
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY ->
+                    pauseForDisconnect("becoming_noisy")
+                BluetoothDevice.ACTION_ACL_DISCONNECTED ->
+                    pauseForDisconnect("bluetooth_disconnected")
+                Intent.ACTION_HEADSET_PLUG ->
+                    if (intent.getIntExtra("state", 1) == 0)
+                        pauseForDisconnect("wired_unplugged")
+            }
+        }
+    }
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            val sinkGone = removed.any { d ->
+                d.isSink && d.type in intArrayOf(
+                    AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                    AudioDeviceInfo.TYPE_USB_HEADSET,
+                    AudioDeviceInfo.TYPE_BLE_HEADSET,
+                    AudioDeviceInfo.TYPE_HEARING_AID)
+            }
+            if (sinkGone) pauseForDisconnect("audio_device_removed")
+        }
+    }
+    private fun requestFocus() {
+        val am = audioManager ?: return
+        val req = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            .setOnAudioFocusChangeListener(focusListener)
+            .setWillPauseWhenDucked(false)
+            .build().also { focusRequest = it }
+        runCatching { am.requestAudioFocus(req) }
+    }
+    private fun pauseForDisconnect(reason: String) {
+        if (!playing && !loading) return
+        pausedByDisconnect = true
+        wantPlay = false
+        Telemetry.log("auto_pause", JSONObject().put("reason", reason))
+        Telemetry.flush()
+        pause()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate(); instance = this
+        audioManager = getSystemService(AudioManager::class.java)
+        registerReceiver(noisyReceiver, IntentFilter().apply {
+            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(Intent.ACTION_HEADSET_PLUG)
+        })
+        runCatching { audioManager?.registerAudioDeviceCallback(deviceCallback, null) }
         Telemetry.init(this)
         if (signals == null) signals = Signals(this)
         val nm = getSystemService(NotificationManager::class.java)
@@ -121,6 +201,8 @@ class PlayerService : Service() {
 
     private fun playCurrent() {
         val t = current ?: return
+        wantPlay = true; pausedByDisconnect = false
+        requestFocus()
         val gen = ++generation
         errorMessage = null; errorKey = null; loading = true; buffering = false
         // validate preview URL before touching MediaPlayer (error -38 loop guard)
@@ -156,6 +238,7 @@ class PlayerService : Service() {
                 setOnPreparedListener {
                     if (gen != generation) { try { it.release() } catch (e: Exception) {}; return@setOnPreparedListener }
                     loading = false; buffering = false; consecutiveFailures = 0
+                    if (!wantPlay) { playing = false; update(); return@setOnPreparedListener }
                     it.start(); playing = true; startedAt = System.currentTimeMillis(); update()
                     Telemetry.log("play_start", Telemetry.track(t))
                     if (t.isPreview) Telemetry.log("preview_result", Telemetry.track(t).put("ok", true))
@@ -210,6 +293,10 @@ class PlayerService : Service() {
     }
 
     private fun resume() {
+        // explicit user/headset play press: the only way back after an
+        // auto-pause; reconnecting headphones alone never resumes
+        wantPlay = true; pausedByDisconnect = false
+        requestFocus()
         if (player == null) {
             if (index < 0 && queue.isNotEmpty()) index = 0
             // user explicitly pressed play: retry SAME track once, never skip chain
@@ -225,6 +312,7 @@ class PlayerService : Service() {
     }
 
     private fun pause() {
+        wantPlay = false
         try { player?.pause() } catch (e: Exception) {}
         playing = false; loading = false; buffering = false; lastEndAt = System.currentTimeMillis()
         getSystemService(NotificationManager::class.java).notify(1, buildNotification())
@@ -297,6 +385,9 @@ class PlayerService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(noisyReceiver) }
+        runCatching { audioManager?.unregisterAudioDeviceCallback(deviceCallback) }
+        focusRequest?.let { runCatching { audioManager?.abandonAudioFocusRequest(it) } }
         player?.release(); session?.release(); instance = null; super.onDestroy()
     }
 }

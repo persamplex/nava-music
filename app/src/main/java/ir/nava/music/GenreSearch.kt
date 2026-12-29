@@ -113,6 +113,24 @@ internal class GenreSearch(context: Context) {
         return genre
     }
 
+    /** After a full search round drains, no-result tracks get one more
+        chance instead of sitting out their 3-day miss window (new known
+        metadata / a fixed name may now match, e.g. Big Shaggy). */
+    fun retryMissed(tracks: List<Track>): Int {
+        val now = System.currentTimeMillis(); var n = 0
+        val editor = cache.edit()
+        for (t in tracks) {
+            if (t.title == "نامشخص" || !t.title.any(Char::isLetterOrDigit)) continue
+            if (minSeconds > 0 && t.durationMs <= minSeconds*1000L) continue
+            val data = record(t)
+            if (!data.has("genre") && data.optLong("until") > now) {
+                val fresh = JSONObject(data.toString()).put("until", 0L).put("failed", false)
+                records[key(t)] = fresh; editor.putString(key(t), fresh.toString()); n++
+            }
+        }
+        if (n > 0) editor.apply()
+        return n
+    }
     fun batchDue(name: String) = name != "نامشخص" && name.length >= 3 &&
         cache.getLong("batch:"+name,0) < System.currentTimeMillis()
 
