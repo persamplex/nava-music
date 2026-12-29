@@ -1187,9 +1187,31 @@ class MainActivity : Activity() {
         tasteText = label("",13,muted)
         titles.put(heading,-1); titles.put(tasteText,-1)
         head.put(titles,0,-2,1f)
-        head.put(label("نوا",21,accent,true))
-        head.space(6); head.put(icon("wave","",accent,28),30,44)
-        head.space(2); head.put(icon("menu","منو",Color.WHITE,24) { openDrawer() },44,44)
+        val logo = row().apply {
+            gravity = Gravity.CENTER_VERTICAL; isClickable = true
+            contentDescription = "منوی نوا"
+            setOnClickListener {
+                animate().cancel()
+                animate().scaleX(0.82f).scaleY(0.82f).rotation(-6f).setDuration(110)
+                    .withEndAction { animate().scaleX(1f).scaleY(1f).rotation(0f).setDuration(260)
+                        .setInterpolator(android.view.animation.OvershootInterpolator(2.4f)).start() }.start()
+                openDrawer()
+            }
+        }
+        logo.put(label("نوا",21,accent,true)); logo.space(6)
+        val logoWave = icon("wave","",accent,28)
+        logo.put(logoWave,30,44)
+        // living logo: wave bars gently bounce/pulse
+        logoWave.animate().scaleY(1.28f).setDuration(520)
+            .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+            .withEndAction { object : Runnable { override fun run() {
+                if (!logoWave.isAttachedToWindow) return
+                logoWave.animate().scaleY(if (logoWave.scaleY > 1.1f) 0.82f else 1.28f)
+                    .setDuration(520)
+                    .setInterpolator(android.view.animation.AccelerateDecelerateInterpolator())
+                    .withEndAction(this).start()
+            } }.run() }.start()
+        head.put(logo)
         main.put(head,-1)
         filters = row().apply { setPadding(dp(16),0,dp(16),0) }
         filtersBar = HorizontalScrollView(this).apply {
