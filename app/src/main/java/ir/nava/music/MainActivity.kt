@@ -54,6 +54,20 @@ class MainActivity : Activity() {
     private var settingsRefresh: (() -> Unit)? = null
     private lateinit var logoWave: Glyph
     private var logoLoading = false
+    private lateinit var pointsBadge: TextView
+    private lateinit var wheelPage: FrameLayout
+    private lateinit var wheelView: WheelView
+    private lateinit var wheelBalance: TextView
+    private lateinit var wheelStatus: TextView
+    private lateinit var spinButton: TextView
+    private var wheelSpinning = false
+    private val wheelTick = object : Runnable {
+        override fun run() {
+            if (::wheelPage.isInitialized && wheelPage.visibility == View.VISIBLE) {
+                refreshWheel(); handler.postDelayed(this, 1000)
+            }
+        }
+    }
     private lateinit var skeletonBox: LinearLayout
     private lateinit var skeletonWave: WaveformView
     private lateinit var skeletonText: TextView
@@ -1471,6 +1485,115 @@ class MainActivity : Activity() {
             .setNeutralButton("عکس پروفایل") { _,_ -> pickProfilePhoto() }
             .setNegativeButton("لغو", null).show()
     }
+
+    private fun faNum(n: Int): String =
+        n.toString().map { if (it.isDigit()) "۰۱۲۳۴۵۶۷۸۹"[it - '0'] else it }.joinToString("")
+    private fun refreshPoints() {
+        if (::pointsBadge.isInitialized)
+            pointsBadge.text = "● " + faNum(Points.state?.balance ?: Points.cached(this))
+        if (::wheelBalance.isInitialized)
+            wheelBalance.text = "امتیاز تو: " + faNum(Points.state?.balance ?: Points.cached(this))
+    }
+    private fun buildWheelPage(): FrameLayout {
+        val wrap = FrameLayout(this).apply { visibility = View.GONE
+            setBackgroundColor(bg); layoutDirection = View.LAYOUT_DIRECTION_RTL; isClickable = true }
+        val col = row(true).apply { gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24),dp(16),dp(24),dp(28)) }
+        val head = row()
+        head.put(label("گردونه شانس روزانه",24,Color.WHITE,true),0,-2,1f)
+        head.put(label("بستن ✕",14,accent,true).apply {
+            setPadding(dp(10),dp(8),dp(10),dp(8)); setOnClickListener { closeWheel() } })
+        col.put(head,-1); col.space(6)
+        wheelBalance = label("",16,Color.rgb(255,196,86),true).apply { gravity = Gravity.CENTER }
+        col.put(wheelBalance,-1); col.space(14)
+        wheelView = WheelView(this)
+        col.put(wheelView,320,320); col.space(18)
+        wheelStatus = label("",15,muted).apply { gravity = Gravity.CENTER; maxLines = 2 }
+        col.put(wheelStatus,-1); col.space(16)
+        spinButton = label("بچرخون 🎡",17,bg,true).apply {
+            gravity = Gravity.CENTER; background = box(accent,26)
+            setPadding(dp(34),dp(14),dp(34),dp(14)); setOnClickListener { spinWheel() }
+        }
+        col.put(spinButton); col.space(12)
+        col.put(label("هر روز یک بار؛ نیمه‌شب به وقت تهران از نو می‌شه.",12,muted).apply {
+            gravity = Gravity.CENTER },-1)
+        wrap.addView(col,-1,-1)
+        return wrap
+    }
+    private fun openWheel() {
+        refreshPoints(); refreshWheel()
+        wheelPage.visibility = View.VISIBLE; wheelPage.alpha = 0f
+        wheelPage.animate().alpha(1f).setDuration(200).start()
+        handler.removeCallbacks(wheelTick); handler.post(wheelTick)
+        Points.fetch(this) { handler.post { if (!isDestroyed) { refreshPoints(); refreshWheel() } } }
+    }
+    private fun closeWheel() {
+        handler.removeCallbacks(wheelTick)
+        wheelPage.animate().alpha(0f).setDuration(180)
+            .withEndAction { wheelPage.visibility = View.GONE; wheelPage.alpha = 1f }.start()
+    }
+    private fun refreshWheel() {
+        if (!::wheelStatus.isInitialized || wheelSpinning) return
+        refreshPoints()
+        val st = Points.state
+        when {
+            st == null -> { wheelStatus.text = "در حال گرفتن امتیاز از سرور…"; spinButton.alpha = 0.5f }
+            st.canSpin -> { wheelStatus.text = "شانس امروزت آماده‌ست!"; spinButton.alpha = 1f
+                spinButton.text = "بچرخون 🎡" }
+            else -> {
+                val ms = Points.remainingMs(); val sec = ms / 1000
+                wheelStatus.text = "شانس امروز رو زدی؛ بعدی تا " +
+                    faNum((sec/3600).toInt()) + ":" + faNum(((sec%3600)/60).toInt()).padStart(2,'۰') +
+                    ":" + faNum((sec%60).toInt()).padStart(2,'۰') + " دیگه"
+                spinButton.alpha = 0.45f; spinButton.text = "فردا دوباره بیا"
+            }
+        }
+    }
+    private fun spinWheel() {
+        val st = Points.state
+        if (wheelSpinning || st == null || !st.canSpin) return
+        wheelSpinning = true; spinButton.alpha = 0.5f
+        wheelStatus.text = "داره می‌چرخه…"
+        Points.spin(this) { result ->
+            handler.post {
+                if (isDestroyed) return@post
+                if (result == null || result.segment < 0) {
+                    wheelSpinning = false
+                    wheelStatus.text = "ارتباط با سرور نشد؛ دوباره تلاش کن."
+                    Points.fetch(this) { handler.post { refreshPoints(); refreshWheel() } }
+                    return@post
+                }
+                val target = -(result.segment * 45f + 22.5f)
+                val from = wheelView.rotationDeg
+                var delta = (target - from) % 360f; if (delta < 0) delta += 360f
+                val to = from + 360f * 5 + delta
+                android.animation.ValueAnimator.ofFloat(from, to).apply {
+                    duration = 4600
+                    interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+                    addUpdateListener { wheelView.rotationDeg = it.animatedValue as Float }
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(a: android.animation.Animator) {
+                            wheelSpinning = false
+                            refreshPoints()
+                            wheelStatus.text = if (result.reward > 0)
+                                "🎉 " + faNum(result.reward) + " امتیاز بردی!" else "امروز امتیازی نیومد."
+                            wheelStatus.scaleX = 0.7f; wheelStatus.scaleY = 0.7f
+                            wheelStatus.animate().scaleX(1.15f).scaleY(1.15f).setDuration(260)
+                                .withEndAction { wheelStatus.animate().scaleX(1f).scaleY(1f)
+                                    .setDuration(180).start() }.start()
+                            pointsBadge.animate().scaleX(1.35f).scaleY(1.35f).setDuration(240)
+                                .withEndAction { pointsBadge.animate().scaleX(1f).scaleY(1f)
+                                    .setDuration(200).start() }.start()
+                            handler.postDelayed({ refreshWheel() }, 1600)
+                            Telemetry.log("wheel_spin", JSONObject().put("reward", result.reward)
+                                .put("balance", result.balance))
+                        }
+                    })
+                    start()
+                }
+            }
+        }
+    }
     private fun buildUi() {
         val root = FrameLayout(this).apply { setBackgroundColor(bg); layoutDirection = View.LAYOUT_DIRECTION_RTL }
         val main = row(true)
@@ -1493,7 +1616,13 @@ class MainActivity : Activity() {
         }
         logo.put(label("نوا",21,accent,true)); logo.space(6)
         logoWave = icon("wave","",accent,28)
-        logo.put(logoWave,30,44)
+        logo.put(logoWave,30,44); logo.space(2)
+        pointsBadge = label("● " + faNum(Points.cached(this)),12,Color.rgb(255,196,86),true).apply {
+            gravity = Gravity.CENTER; background = box(Color.argb(45,255,196,86),14)
+            setPadding(dp(8),dp(3),dp(8),dp(3)); contentDescription = "امتیاز و گردونه شانس"
+            setOnClickListener { openWheel() }
+        }
+        logo.put(pointsBadge)
         // logo is static when idle; it animates only while loading / on click
         head.put(logo)
         main.put(head,-1)
@@ -1670,6 +1799,9 @@ class MainActivity : Activity() {
         root.addView(drawer,-1,-1)
         settingsPage = buildSettingsPage()
         root.addView(settingsPage,-1,-1)
+        wheelPage = buildWheelPage()
+        root.addView(wheelPage,-1,-1)
+        Points.fetch(this) { handler.post { if (!isDestroyed) refreshPoints() } }
         searchOverlay = buildSearchOverlay()
         root.addView(searchOverlay,-1,-1)
         fun bgLayer() = ImageView(this).apply {

@@ -62,10 +62,18 @@ object Sync {
                 conn.doOutput = true
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
-            if (conn.responseCode !in 200..299) return null
-            val text = conn.inputStream.bufferedReader().readText()
+            val code = conn.responseCode
+            if (code !in 200..299 && code != 409) return null
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.readText().orEmpty()
             return if (text.isBlank()) JSONObject() else JSONObject(text)
         } catch (e: Exception) { return null } finally { conn.disconnect() }
+    }
+
+    fun pointsRequest(ctx: Context, method: String, path: String, body: JSONObject?): JSONObject? {
+        request(ctx, "POST", "/register", JSONObject()
+            .put("deviceId", deviceHash(ctx)).put("secret", secret(ctx)))
+        return request(ctx, method, path, body)
     }
 
     /** Pull newer server sections, then push local state. Safe offline. */

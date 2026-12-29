@@ -3,7 +3,13 @@
 SQLite storage. Sections: profile, taste, likes, settings.
 Privacy: rejects/strips file paths and URIs; no raw device identifiers.
 """
-import hashlib, hmac, json, os, re, sqlite3, threading, time
+import hashlib, hmac, json, os, re, secrets, sqlite3, threading, time
+from datetime import datetime, timedelta
+try:
+    from zoneinfo import ZoneInfo
+    TEHRAN = ZoneInfo("Asia/Tehran")
+except Exception:
+    TEHRAN = None
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DB = os.environ.get("NAVA_API_DB", "/data/nava-api.db")
@@ -18,7 +24,38 @@ def db():
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("CREATE TABLE IF NOT EXISTS devices(device_hash TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, created_at INTEGER, last_seen INTEGER)")
     c.execute("CREATE TABLE IF NOT EXISTS sections(device_hash TEXT, section TEXT, data TEXT, updated_at INTEGER, PRIMARY KEY(device_hash, section))")
+    c.execute("CREATE TABLE IF NOT EXISTS points(device_hash TEXT PRIMARY KEY, balance INTEGER NOT NULL, updated_at INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS point_ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, device_hash TEXT, delta INTEGER, reason TEXT, ref TEXT, created_at INTEGER)")
+    c.execute("CREATE TABLE IF NOT EXISTS wheel_spins(device_hash TEXT, spin_date TEXT, reward INTEGER, segment INTEGER, claim_id TEXT, created_at INTEGER, PRIMARY KEY(device_hash, spin_date), UNIQUE(device_hash, claim_id))")
     return c
+
+WHEEL_REWARDS = [1, 2, 3, 5, 2, 10, 3, 20]
+WHEEL_WEIGHTS = [28, 24, 18, 10, 12, 4, 3, 1]
+WELCOME_POINTS = 10
+
+def tehran_now():
+    return datetime.now(TEHRAN) if TEHRAN else datetime.utcnow() + timedelta(hours=3, minutes=30)
+
+def wheel_state(c, device):
+    now = tehran_now(); today = now.date().isoformat()
+    nxt = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), tzinfo=TEHRAN) if TEHRAN else now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    row = c.execute("SELECT balance FROM points WHERE device_hash=?", (device,)).fetchone()
+    if row is None:
+        c.execute("INSERT INTO points VALUES(?,?,?)", (device, WELCOME_POINTS, int(time.time())))
+        c.execute("INSERT INTO point_ledger(device_hash,delta,reason,ref,created_at) VALUES(?,?,?,?,?)",
+                  (device, WELCOME_POINTS, "welcome", today, int(time.time())))
+        balance = WELCOME_POINTS
+    else:
+        balance = int(row[0])
+    spin = c.execute("SELECT reward,segment,claim_id,created_at FROM wheel_spins WHERE device_hash=? AND spin_date=?",
+                     (device, today)).fetchone()
+    return {
+        "balance": balance, "canSpin": spin is None, "spinDate": today,
+        "nextSpinAt": int(nxt.timestamp() * 1000), "serverTime": int(time.time() * 1000),
+        "timezone": "Asia/Tehran", "rewards": WHEEL_REWARDS,
+        "lastReward": int(spin[0]) if spin else None,
+        "lastSegment": int(spin[1]) if spin else None,
+    }
 
 def clean(v):
     if isinstance(v, dict):
@@ -70,6 +107,11 @@ class H(BaseHTTPRequestHandler):
         if self.path.rstrip("/") in ("/healthz", "/v1/healthz", ""):
             return self.send_json(200, {"ok": True, "service": "nava-api"})
         if not self.rate_ok(): return self.send_json(429, {"error": "rate_limited"})
+        if self.path.rstrip("/") == "/v1/points":
+            device = self.auth(register=True)
+            if not device: return self.send_json(401, {"error": "unauthorized"})
+            with lock, db() as c:
+                return self.send_json(200, wheel_state(c, device))
         m = re.fullmatch(r"/v1/(sync|profile|taste|likes|settings)", self.path.rstrip("/"))
         if not m: return self.send_json(404, {"error": "not_found"})
         device = self.auth()
@@ -90,6 +132,38 @@ class H(BaseHTTPRequestHandler):
             device = self.auth(register=True, payload=payload)
             if not device: return self.send_json(401, {"error": "unauthorized"})
             return self.send_json(200, {"ok": True})
+        if self.path.rstrip("/") == "/v1/wheel/spin":
+            payload = self.body() or {}
+            if not self.rate_ok(): return self.send_json(429, {"error": "rate_limited"})
+            claim = str(payload.get("claimId") or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9._-]{8,80}", claim):
+                return self.send_json(400, {"error": "bad_claim_id"})
+            device = self.auth(register=True, payload=payload)
+            if not device: return self.send_json(401, {"error": "unauthorized"})
+            with lock, db() as c:
+                c.execute("BEGIN IMMEDIATE")
+                state = wheel_state(c, device); today = state["spinDate"]
+                old = c.execute("SELECT reward,segment,spin_date FROM wheel_spins WHERE device_hash=? AND claim_id=?",
+                                (device, claim)).fetchone()
+                if old:
+                    out = wheel_state(c, device)
+                    out.update({"ok": True, "reward": int(old[0]), "segment": int(old[1]),
+                                "idempotent": True, "alreadyClaimed": True})
+                    return self.send_json(200, out)
+                if not state["canSpin"]:
+                    state.update({"ok": False, "error": "already_spun", "alreadyClaimed": True})
+                    return self.send_json(409, state)
+                segment = secrets.choice([i for i, w in enumerate(WHEEL_WEIGHTS) for _ in range(w)])
+                reward = WHEEL_REWARDS[segment]; now = int(time.time())
+                c.execute("INSERT INTO wheel_spins VALUES(?,?,?,?,?,?)",
+                          (device, today, reward, segment, claim, now))
+                c.execute("UPDATE points SET balance=balance+?, updated_at=? WHERE device_hash=?",
+                          (reward, now, device))
+                c.execute("INSERT INTO point_ledger(device_hash,delta,reason,ref,created_at) VALUES(?,?,?,?,?)",
+                          (device, reward, "daily_wheel", claim, now))
+                out = wheel_state(c, device)
+                out.update({"ok": True, "reward": reward, "segment": segment, "idempotent": False})
+                return self.send_json(200, out)
         self.write()
     def write(self):
         if not self.rate_ok(): return self.send_json(429, {"error": "rate_limited"})
