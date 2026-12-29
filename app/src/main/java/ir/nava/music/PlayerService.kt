@@ -40,6 +40,8 @@ class PlayerService : Service() {
         var shuffle = false
         var repeatOne = false
         @Volatile var onQueueEnd: (() -> Unit)? = null
+        @Volatile var onNearEnd: (() -> Unit)? = null
+        @Volatile var refillPending = false
         var listener: (() -> Unit)? = null
         var signals: Signals? = null
         private var instance: PlayerService? = null
@@ -210,8 +212,15 @@ class PlayerService : Service() {
             .put("signal", signal).put("ratio", Math.round(ratio * 100) / 100.0))
     }
 
+    private fun maybePrefetch() {
+        // Endless explore: start refilling while <=5 tracks remain so the
+        // queue never reaches a dead end in the first place.
+        if (!shuffle && queue.any { it.isPreview } && queue.size - 1 - index <= 5)
+            onNearEnd?.invoke()
+    }
     private fun playCurrent() {
         val t = current ?: return
+        maybePrefetch()
         wantPlay = true; pausedByDisconnect = false
         requestFocus()
         val gen = ++generation
@@ -357,7 +366,13 @@ class PlayerService : Service() {
         // Explore/preview queue never wraps to the same list: at the end
         // ask for a fresh refill instead of repeating from the top.
         if (!shuffle && index >= queue.size - 1 && queue.any { it.isPreview }) {
-            playing = false; loading = false; update()
+            // Next at the very end: show loading and ask for a refill;
+            // MainActivity advances to the first fresh track when it lands.
+            playing = false; loading = true; buffering = true; refillPending = true
+            errorMessage = null; errorKey = null; update()
+            Telemetry.log("explore_refill", JSONObject().put("reason", "next_at_end")
+                .put("remaining", 0).put("queueSize", queue.size))
+            Telemetry.flush()
             onQueueEnd?.invoke(); return
         }
         index = if (shuffle && queue.size > 1) {

@@ -392,6 +392,7 @@ class MainActivity : Activity() {
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
         }
         buildUi()
+        installQueueCallbacks()
         PlayerService.listener = { handler.post { refreshPlayerUi() } }
         val completed = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloads,completed,Context.RECEIVER_EXPORTED)
@@ -421,6 +422,7 @@ class MainActivity : Activity() {
             val track = Track(-(uri.toString().hashCode().toLong() and 0x7fffffffL), title,
                 "نامشخص", "", dur, System.currentTimeMillis()/1000, 0, 0, uri.toString())
             handler.post {
+                exploreQueueActive = false
                 PlayerService.queue = listOf(track)
                 startService(Intent(this, PlayerService::class.java).setAction("play_at").putExtra("i", 0))
                 open(true)
@@ -691,6 +693,28 @@ class MainActivity : Activity() {
     private var feedError = false
     private var exhausted = false
     private var loadingMore = false
+    private var refillRound = 0
+    private var refillAttempt = 0
+    private var pendingRefill = false
+    private var pendingPlayNext = false
+    private var exploreQueueActive = false
+    private fun remainingInQueue() =
+        (PlayerService.queue.size - 1 - PlayerService.index).coerceAtLeast(0)
+    private fun installQueueCallbacks() {
+        PlayerService.onNearEnd = { handler.post {
+            if (exploreQueueActive && !searchMode && remainingInQueue() <= 5)
+                explore(true, reason = "prefetch")
+        } }
+        PlayerService.onQueueEnd = { handler.post {
+            if (exploreQueueActive && !searchMode) {
+                pendingPlayNext = true
+                explore(true, playNext = true, reason = "next_at_end")
+            } else {
+                PlayerService.loading = false; PlayerService.buffering = false
+                PlayerService.refillPending = false; refreshPlayerUi()
+            }
+        } }
+    }
 
     private fun selectStyle(style: String) {
         activePhase = ""; phaseTerms = emptyList(); searchMode = false
@@ -703,16 +727,31 @@ class MainActivity : Activity() {
         explore()
     }
 
-    private fun explore(append: Boolean = false) {
-        PlayerService.onQueueEnd = { handler.post { if (tab == 1 && !searchMode) explore(true) } }
+    private fun explore(append: Boolean = false, playNext: Boolean = false,
+                        reason: String = if (append) "append" else "initial") {
+        installQueueCallbacks()
         if (Updater.updateRequired) { render(); return }
-        if (append && fetching) return
+        if (append && fetching) {
+            // Never lose a refill request that arrives mid-fetch (the old
+            // code returned here and the queue dead-ended at the last track).
+            pendingRefill = true
+            if (playNext) pendingPlayNext = true
+            Telemetry.log("explore_refill", JSONObject().put("reason", reason)
+                .put("queued", true).put("remaining", remainingInQueue()))
+            return
+        }
+        if (!append) { refillRound = 0; refillAttempt = 0; pendingRefill = false; pendingPlayNext = false
+            if (PlayerService.refillPending) { PlayerService.refillPending = false
+                PlayerService.loading = false; PlayerService.buffering = false } }
+        if (playNext) pendingPlayNext = true
         val version = ++feedVersion
         val genre = exploreStyle
         val previous = if (append) feed else null
         if (!append && suggestions.isNotEmpty()) recent = suggestions.take(60).map { it.track.key }.toSet()
         val previousArtists = suggestions.take(4).flatMap { ArtistNames.credits(it.track.artist) }.toSet()
         val avoid = recent
+        val queueBefore = PlayerService.queue.size
+        val remainingBefore = remainingInQueue()
         fetching = true
         loadingMore = append
         autoMore = false
@@ -734,57 +773,73 @@ class MainActivity : Activity() {
             val library = KnownSongs(known)
             var requests = 0
             var ended = false
+            var expandRound = refillRound
+            var addedQueries = 0
             val fetchStart = System.currentTimeMillis()
             val hitsBefore = Explore.cacheHits
-            // parallel bounded fetch: up to 3 catalog searches at once
-            // (was sequential with 3.2s pacing = 12s+ per page)
+            // Endless refill: keep fetching (deeper seeds/pages/artists,
+            // genre-locked) until the pool can actually serve a page.
+            // A refill that yields only ~3 tracks schedules another,
+            // deeper round instead of stopping (see handler below).
+            val targetPool = if (append) 14 else 10
+            val maxRequests = if (append) 42 else 24
             val pool = Executors.newFixedThreadPool(3)
             try {
-                var expandRound = 0
-                while (session.available(avoid) < 10 && requests < 18) {
+                while (session.poolSize() < targetPool && requests < maxRequests) {
                     if (version != feedVersion) return@execute
                     val batch = mutableListOf<Pair<String, Int>>()
-                    while (batch.size < 3 && requests + batch.size < 18) {
+                    while (batch.size < 3 && requests + batch.size < maxRequests) {
                         val term = session.nextTerm() ?: break
                         if (term !in batch) batch.add(term)
                     }
                     if (batch.isEmpty()) {
-                        // truly endless: fresh seeds + deeper catalog pages,
-                        // never repeat the same list
-                        if (expandRound >= 3 ||
-                            session.expand(Explore.moreTerms(profile, genre, expandRound)) == 0) {
-                            ended = true; break
+                        if (expandRound >= 8) { ended = true; break }
+                        val added = session.expand(
+                            Explore.moreTerms(profile, genre, expandRound), expandRound)
+                        addedQueries += added
+                        expandRound++
+                        if (added == 0 && session.queuedTerms() == 0) {
+                            if (expandRound >= 8) { ended = true; break }
+                            continue
                         }
-                        expandRound++; continue
+                        continue
                     }
                     val futures = batch.map { (term, off) ->
                         pool.submit<List<Track>> { Explore.search(term, 50, offset = off) }
                     }
-                    var failed = false
+                    var failed = 0
                     futures.forEachIndexed { i, f ->
                         try { session.add(f.get(), library, signals) }
-                        catch (_: Exception) { session.retry(batch[i]); failed = true }
+                        catch (_: Exception) { failed++ }
                     }
                     requests += batch.size
-                    if (failed && session.available(avoid) == 0) break
+                    if (failed == batch.size && session.poolSize() == 0) break
                 }
             } finally { pool.shutdown() }
             val fetchMs = System.currentTimeMillis() - fetchStart
             if (version != feedVersion) return@execute
-            val page = session.page(avoid)
+            val page = session.page(avoid, if (append) 20 else 20)
             handler.post {
                 if (isDestroyed || version != feedVersion) return@post
                 feed = session
+                refillRound = expandRound
                 fetching = false
+                val haveSuggestions = suggestions.map {
+                    ArtistNames.seenKeys(it.track.artist, it.track.title) }.flatten().toSet()
                 val next = removeLocal(page).filterNot { signals.isDismissed(it.track.key) }
+                    .filter { t -> !append ||
+                        ArtistNames.seenKeys(t.track.artist, t.track.title).none { it in haveSuggestions } }
+                var addedToQueue = 0
                 if (next.isNotEmpty()) {
                     // shown = seen forever: explore never repeats this list
                     signals.markExploreSeen(next.map { it.track })
-                    if (append && PlayerService.current?.isPreview == true) {
+                    if (append && exploreQueueActive) {
                         val have = PlayerService.queue.map {
                             ArtistNames.seenKeys(it.artist, it.title) }.flatten().toSet()
-                        PlayerService.queue = PlayerService.queue + next.map { it.track }
+                        val fresh = next.map { it.track }
                             .filter { t -> ArtistNames.seenKeys(t.artist, t.title).none { it in have } }
+                        PlayerService.queue = PlayerService.queue + fresh
+                        addedToQueue = fresh.size
                     }
                     suggestions = if (append) suggestions + next else next
                 }
@@ -809,11 +864,56 @@ class MainActivity : Activity() {
                     .put("rejectedTotal", session.rejected.values.sum())
                     .put("ended", ended).put("fetchMs", fetchMs).put("requests", requests)
                     .put("cacheHits", Explore.cacheHits - hitsBefore).put("sources", JSONObject(Explore.sourceStats as Map<*,*>)))
+                Telemetry.log("explore_refill", JSONObject()
+                    .put("reason", reason).put("append", append)
+                    .put("attempt", refillAttempt).put("expandRound", expandRound)
+                    .put("addedQueries", addedQueries).put("requests", requests)
+                    .put("pageCount", next.size).put("addedToQueue", addedToQueue)
+                    .put("queueBefore", queueBefore).put("queueAfter", PlayerService.queue.size)
+                    .put("remainingBefore", remainingBefore)
+                    .put("remainingAfter", remainingInQueue())
+                    .put("poolLeft", session.poolSize()).put("queuedTerms", session.queuedTerms())
+                    .put("ended", ended).put("fetchMs", fetchMs)
+                    .put("pendingPlayNext", pendingPlayNext))
                 Telemetry.flush()
-                exhausted = ended && next.isEmpty()
-                feedError = next.isEmpty() && !ended
-                autoMore = next.isNotEmpty()
-                if (tab == 1) render(!append && next.isNotEmpty())
+                val wantNext = pendingPlayNext
+                val queuedAgain = pendingRefill
+                pendingRefill = false
+                if (wantNext && addedToQueue > 0 && PlayerService.index == queueBefore - 1) {
+                    pendingPlayNext = false; refillAttempt = 0
+                    PlayerService.refillPending = false
+                    startService(Intent(this, PlayerService::class.java)
+                        .setAction("play_at").putExtra("i", queueBefore))
+                } else if (append && (wantNext || next.size < 5) &&
+                    (wantNext || remainingInQueue() <= 5) && refillAttempt < 5) {
+                    // +3-tracks-then-nothing fix: go one round deeper
+                    // automatically instead of waiting for another next press.
+                    refillAttempt++
+                    if (wantNext) {
+                        PlayerService.loading = true; PlayerService.buffering = true
+                        refreshPlayerUi()
+                    }
+                    handler.postDelayed({
+                        if (!isDestroyed && version == feedVersion && !searchMode)
+                            explore(true, playNext = wantNext, reason = "retry_deeper")
+                    }, 500L * refillAttempt)
+                } else {
+                    if (next.size >= 5) refillAttempt = 0
+                    if (wantNext) {
+                        pendingPlayNext = false
+                        PlayerService.loading = false; PlayerService.buffering = false
+                        PlayerService.refillPending = false
+                        toast("آهنگ تازه‌ای پیدا نشد؛ دوباره بعدی را بزن")
+                        refreshPlayerUi()
+                    }
+                }
+                exhausted = ended && next.isEmpty() && refillAttempt >= 5
+                feedError = next.isEmpty() && refillAttempt >= 5
+                autoMore = next.isNotEmpty() || refillAttempt < 5
+                if (tab == 1) render(!append && next.isNotEmpty()) else status()
+                if (queuedAgain && !fetching && exploreQueueActive && !searchMode &&
+                    remainingInQueue() <= 5 && !pendingPlayNext)
+                    handler.post { explore(true, reason = "queued_prefetch") }
             }
         }
     }
@@ -958,6 +1058,7 @@ class MainActivity : Activity() {
                 val item = searchResults.getOrNull(index) ?: return@setOnItemClickListener
                 // search mode: play only this song, never auto-advance to next
                 signals.recordKnown(item)
+                exploreQueueActive = false
                 PlayerService.queue = listOf(item)
                 startService(Intent(context,PlayerService::class.java)
                     .setAction("play_at").putExtra("i",0))
@@ -1396,6 +1497,7 @@ class MainActivity : Activity() {
                 if (index !in this@MainActivity.adapter.items.indices) return@setOnItemClickListener
                 this@MainActivity.adapter.items.getOrNull(index)
                     ?.takeIf { it.isPreview }?.let { signals.recordKnown(it) }
+                exploreQueueActive = tab == 1
                 PlayerService.queue = this@MainActivity.adapter.items
                 startService(Intent(context,PlayerService::class.java).setAction("play_at").putExtra("i",index))
                 open(true)

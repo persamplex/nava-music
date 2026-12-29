@@ -162,13 +162,33 @@ object Explore {
 
     /** Fresh seeds when a phase runs dry: deeper profile artists, similar
         artists and genre terms the first round never tried. */
+    // Deep in-genre artist pool for endless refill. Persian rap stays
+    // Persian rap: when the first seeds run dry we go wider/deeper inside
+    // the same genre instead of drifting to pop or repeating the list.
+    private val deepArtists = mapOf(
+        "رپ فارسی" to listOf("Hiphopologist","Big Shaggy","Koorosh","Ho3ein","Yas","Gdaal",
+            "Sami Low","Tohi","Arta","Behzad Leito","Amin Tijay","Neemski","Poori","Shayea",
+            "Reza Pishro","Sorena","Bahram","Fadaei","Hichkas","Erfan","Sepehr Khalse",
+            "Putak","Vinak","Hamid Sefat","Amir Tataloo","021kid","Chvrsi","Hoomaan",
+            "Ashkan Kagan","Ali Sorena","Sijal","Mehrad Hidden","Saman Wilson","Quf",
+            "Amir Khalvat","Zakhmi","Naji","Sadegh","Shapur","Tik Taak","Zedbazi"),
+        "پاپ فارسی" to listOf("Reza Bahram","Mohsen Chavoshi","Mohsen Yeganeh","Ali Abdolmaleki",
+            "Majid Razavi","Saman Jalili","Aron Afshar","Shadmehr Aghili","Alireza Talischi",
+            "Mohsen Ebrahimzadeh","Farzad Farzin","Sirvan Khosravi","Macan Band","Hoorosh Band")
+    )
     fun moreTerms(profile: Profile, genre: String, round: Int): List<String> {
         val g = genre.ifEmpty { profile.genres.firstOrNull()?.first ?: "رپ فارسی" } // dominant genre only, never drift
-        val deep = profile.artists.drop(6 + round * 10).take(14).map { it.first }
+        val artists = profile.artists.map { it.first }.filter { it != "نامشخص" }
+        val deep = if (artists.isEmpty()) emptyList() else
+            (artists.drop((round * 7) % artists.size) + artists).take(16)
         val similar = KB.similarArtists(g).shuffled()
+        val wider = (deepArtists[g] ?: emptyList()).shuffled()
         val seedTerms = seeds[g]?.split('|') ?: seeds[g.removeSuffix(" خارجی")]?.split('|') ?: emptyList()
-        val moodTerms = profile.moods.take(3).map { "$g ${it.first}" }
-        return (deep + similar + seedTerms + moodTerms + listOf(g)).distinctBy(ArtistNames::primary)
+        val moodTerms = profile.moods.take(3).map { "$g ${it.first}" } +
+            profile.styles.take(3).map { "$g ${it.first}" }
+        val combos = wider.take(10).map { "$it $g" }
+        return (deep + similar + wider + combos + seedTerms + moodTerms + listOf(g))
+            .distinctBy { ArtistNames.primary(it) + "|" + it.lowercase() }
     }
 
     /** One independently shuffled queue per refresh. Used only by the feed worker. */
@@ -255,11 +275,18 @@ object Explore {
         }
         fun retry(term: Pair<String, Int>) { queries.addLast(term) }
         fun nextTerm() = queries.removeFirstOrNull()
-        /** Queue fresh seeds + deeper pages of known artists. Returns added count. */
-        fun expand(terms: List<String>): Int {
+        fun queuedTerms(): Int = queries.size
+        fun poolSize(): Int = pool.size
+        /** Queue fresh seeds + deeper pages. Offsets keep growing with the
+            round (0,25,50,75,100,150,...500) so a refill that added only
+            a few tracks can always go one page deeper instead of ending. */
+        fun expand(terms: List<String>, round: Int = 0): Int {
             var added = 0
-            for (term in terms) for (off in listOf(0, 50, 100)) {
-                if (queued.add(ArtistNames.primary(term) + "@" + off)) { queries.addLast(term to off); added++ }
+            val offsets = listOf(0, 25, 50, 75, 100, 150, 200, 250, 300, 400, 500)
+                .filter { it <= 50 + round * 75 }
+            for (term in terms) for (off in offsets) {
+                val key = ArtistNames.primary(term) + "|" + term.lowercase() + "@" + off
+                if (queued.add(key)) { queries.addLast(term to off); added++ }
             }
             return added
         }
@@ -285,19 +312,30 @@ object Explore {
                 KB.isPersianArtist(t.artist)
             val faQuota = if (genre.isEmpty() && persianDominant(profile))
                 (limit * 0.8).toInt() else 0
+            var relax = 0
             while (picks.size < limit) {
-                val blocked = history.flatten().toSet()
+                // If artist-history blocking starves the page (the +3 then
+                // dead-end bug), relax diversity before giving up: first
+                // forget older history, then allow more per artist. Seen
+                // tracks themselves are never re-added.
+                val blocked = if (relax >= 2) emptySet()
+                    else history.takeLast(if (relax == 1) 6 else history.size).flatten().toSet()
+                val perArtistCap = if (relax >= 3) 4 else 2
                 val faPicked = picks.count { isFa(it.track) }
                 val slotsLeft = limit - picks.size
                 val needFa = faQuota > 0 && faPicked + slotsLeft <= faQuota + 1 && faPicked < faQuota
                 val key = candidates.firstOrNull { k ->
                     k in pool && credits.getValue(k).none { it in blocked } &&
-                        credits.getValue(k).all { (perArtist[it] ?: 0) < 2 } &&
+                        credits.getValue(k).all { (perArtist[it] ?: 0) < perArtistCap } &&
                         (!needFa || isFa(pool.getValue(k).track))
                 } ?: candidates.firstOrNull { k ->
                     k in pool && credits.getValue(k).none { it in blocked } &&
-                        credits.getValue(k).all { (perArtist[it] ?: 0) < 2 }
-                } ?: break
+                        credits.getValue(k).all { (perArtist[it] ?: 0) < perArtistCap }
+                }
+                if (key == null) {
+                    if (relax < 3 && pool.isNotEmpty()) { relax++; continue }
+                    break
+                }
                 credits.getValue(key).forEach { perArtist[it] = (perArtist[it] ?: 0) + 1 }
                 val next = pool.getValue(key)
                 if (next.track.key in recent && picks.firstOrNull()?.track?.key?.let { it !in recent } == true) break
