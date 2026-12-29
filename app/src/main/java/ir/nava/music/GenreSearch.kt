@@ -73,7 +73,7 @@ internal class GenreSearch(context: Context) {
         val hits = results.filter { r ->
             val candidate = norm(tidy(r.title))
             val who = norm(r.artist)
-            val sameArtist = names.intersect(artists(r.artist)).isNotEmpty()
+            val sameArtist = ArtistNames.same(t.artist,r.artist) || (names.size > 1 && names == artists(r.artist))
             val combined = names.isEmpty() && title in listOf(candidate,who+candidate,candidate+who)
             val swapped = norm(t.artist) == candidate && title == who
             candidate.isNotBlank() && who.isNotBlank() && !r.catalogGenre.isNullOrBlank() &&
@@ -98,7 +98,7 @@ internal class GenreSearch(context: Context) {
     }
 
     fun artistMatch(name: String, hits: List<Track>): String? {
-        val exact = hits.filter { norm(name) == norm(it.artist) && !it.catalogGenre.isNullOrBlank() }
+        val exact = hits.filter { ArtistNames.same(name,it.artist) && !it.catalogGenre.isNullOrBlank() }
         return exact.mapNotNull { it.catalogGenre }.distinct().singleOrNull()
     }
 

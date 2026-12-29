@@ -137,13 +137,21 @@ class Signals(ctx: Context) {
 
     fun bump(key: String, field: String, by: Double = 1.0) {
         val e = entry(key); e.put(field, e.optDouble(field, 0.0) + by)
-        e.put("last", System.currentTimeMillis()); save()
+        val now = System.currentTimeMillis()
+        if (field == "plays") e.put("playedAt",now)
+        e.put("last",now)
+        save()
     }
     fun setLiked(key: String, liked: Boolean) { entry(key).put("liked", liked); save() }
     fun isLiked(key: String) = data.optJSONObject(key)?.optBoolean("liked", false) ?: false
     fun isDismissed(key: String) = (data.optJSONObject(key)?.optDouble("dismiss", 0.0) ?: 0.0) > 0
 
     /** وزن سلیقه یک آهنگ: تازگی فایل × (پخش + تکمیل + ریپیت/ماندن + لایک − رد کردن) */
+    fun lastPlayed(t: Track): Long {
+        val e = data.optJSONObject(t.key) ?: return 0L
+        if (e.optDouble("plays",0.0) <= 0) return 0L
+        return e.optLong("playedAt",e.optLong("last",0L))
+    }
     fun weight(t: Track): Double {
         val now = System.currentTimeMillis() / 1000
         val fileTime = max(t.dateAddedSec, t.dateModifiedSec)
@@ -177,11 +185,25 @@ data class Profile(
     val styles: List<Pair<String, Double>>, val artists: List<Pair<String, Double>>
 )
 
-fun buildProfile(tracks: List<Track>, signals: Signals): Profile {
+fun recentProfile(tracks: List<Track>, signals: Signals): Profile {
+    // Normalize each group independently so a large archive cannot overwhelm recent listens.
+    val played = tracks.filter { signals.lastPlayed(it) > 0 }
+        .sortedByDescending { signals.lastPlayed(it) }.take(30)
+    val added = tracks.sortedByDescending { it.dateAddedSec }.take(40)
+    val weights = mutableMapOf<String,Double>()
+    fun contribute(group: List<Track>, share: Double, decay: Double) {
+        val scores = group.mapIndexed { i,t -> signals.weight(t).coerceIn(0.1,5.0)*exp(-i/decay) }
+        val sum = scores.sum()
+        if (sum <= 0.0) return
+        group.forEachIndexed { i,t -> weights[t.key] = (weights[t.key] ?: 0.0) + share*scores[i]/sum }
+    }
+    contribute(played,0.65,8.0)
+    contribute(added,if (played.isEmpty()) 0.9 else 0.25,12.0)
+    contribute(tracks,0.10,Double.POSITIVE_INFINITY)
     val g = mutableMapOf<String, Double>(); val m = mutableMapOf<String, Double>()
     val s = mutableMapOf<String, Double>(); val a = mutableMapOf<String, Double>()
     for (t in tracks) {
-        val w = signals.weight(t); val tags = t.tags
+        val w = weights[t.key] ?: continue; val tags = t.tags
         if (tags.genre != "نامشخص") g[tags.genre] = (g[tags.genre] ?: 0.0) + w
         tags.moods.forEachIndexed { i, mood -> m[mood] = (m[mood] ?: 0.0) + w / (i + 1) }
         tags.styles.forEach { st -> s[st] = (s[st] ?: 0.0) + w }

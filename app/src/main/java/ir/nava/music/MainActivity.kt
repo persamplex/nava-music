@@ -214,6 +214,7 @@ class MainActivity : Activity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingDelete = savedInstanceState?.getString("deleteUri")
         signals = Signals(this)
         PlayerService.signals = signals
         window.statusBarColor = bg
@@ -274,8 +275,68 @@ class MainActivity : Activity() {
             .setCancelable(false).show()
     }
 
+    private var pendingDelete: String? = null
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("deleteUri",pendingDelete)
+        super.onSaveInstanceState(outState)
+    }
+    private fun confirmDelete(t: Track) {
+        if (t.isPreview || pendingDelete != null) return
+        val uri = Uri.parse(t.uri)
+        if (uri != ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,t.id)) return
+        AlertDialog.Builder(this).setTitle("حذف از گوشی؟")
+            .setMessage("«${t.title}» از ${t.artist}\nفایل این آهنگ از حافظهٔ گوشی حذف می‌شود.")
+            .setNegativeButton("لغو",null)
+            .setPositiveButton("حذف از گوشی") { _,_ ->
+                pendingDelete = t.uri
+                when {
+                    Build.VERSION.SDK_INT >= 30 -> try {
+                        val request = MediaStore.createDeleteRequest(contentResolver,listOf(uri))
+                        startIntentSenderForResult(request.intentSender,302,null,0,0,0)
+                    } catch (_: Exception) { deleteFailed() }
+                    Build.VERSION.SDK_INT <= 28 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED ->
+                        requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),301)
+                    else -> deleteLegacy(uri,true)
+                }
+            }.show()
+    }
+    private fun deleteLegacy(uri: Uri, allowPrompt: Boolean) {
+        try {
+            if (contentResolver.delete(uri,null,null) == 1) deleted(uri) else deleteFailed()
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT == 29 && allowPrompt && e is RecoverableSecurityException) {
+                try {
+                    startIntentSenderForResult(e.userAction.actionIntent.intentSender,303,null,0,0,0)
+                } catch (_: Exception) { deleteFailed() }
+            } else deleteFailed()
+        }
+    }
+    private fun deleteFailed() {
+        pendingDelete = null
+        toast("حذف فایل انجام نشد")
+    }
+    private fun deleted(uri: Uri) {
+        pendingDelete = null
+        PlayerService.removeLocal(uri.toString())
+        refreshPlayerUi()
+        toast("آهنگ از گوشی حذف شد")
+        scan()
+    }
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode,resultCode,data)
+        if (requestCode != 302 && requestCode != 303) return
+        val uri = pendingDelete?.let { Uri.parse(it) } ?: return
+        if (resultCode != RESULT_OK) { pendingDelete = null; return }
+        if (requestCode == 303) deleteLegacy(uri,false) else deleted(uri)
+    }
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
+        if (code == 301) {
+            val uri = pendingDelete?.let { Uri.parse(it) } ?: return
+            if (res.firstOrNull() == PackageManager.PERMISSION_GRANTED) deleteLegacy(uri,false)
+            else deleteFailed()
+            return
+        }
         if (checkSelfPermission(audioPerm()) == PackageManager.PERMISSION_GRANTED) watch()
         else tasteText.text = "دسترسی داده نشد؛ از تنظیمات گوشی به نوا دسترسی آهنگ‌ها را بده"
     }
@@ -342,7 +403,7 @@ class MainActivity : Activity() {
         feedWorker.execute {
             if (version != feedVersion) return@execute
             val session = previous ?: run {
-                val profile = buildProfile(if (genre.isEmpty()) personal else personal.filter { it.tags.genre == genre },signals)
+                val profile = recentProfile(if (genre.isEmpty()) personal else personal.filter { it.tags.genre == genre },signals)
                 Explore.Feed(genre,profile,Explore.terms(profile,genre))
             }
             val library = KnownSongs(known)
@@ -486,6 +547,10 @@ class MainActivity : Activity() {
                     }
                 }
             })
+            setOnItemLongClickListener { _,_,index,_ ->
+                val item = this@MainActivity.adapter.items.getOrNull(index)
+                if (item != null && !item.isPreview) { confirmDelete(item); true } else false
+            }
             setOnItemClickListener { _,_,index,_ ->
                 if (index !in this@MainActivity.adapter.items.indices) return@setOnItemClickListener
                 PlayerService.queue = this@MainActivity.adapter.items
@@ -536,7 +601,7 @@ class MainActivity : Activity() {
             tab == 1 && feedError -> "برای ادامه روی «تلاش دوباره» بزن"
             tab == 1 && fetching -> "در حال یافتن پیشنهادهای تازه…"
             tab == 1 && suggestions.isEmpty() -> "برای تلاش دوباره پایین بکش"
-            tab == 1 -> exploreStyle.ifBlank { "بر اساس سلیقهٔ شنیداری تو" }
+            tab == 1 -> exploreStyle.ifBlank { "بر اساس پخش‌ها و آهنگ‌های اخیر" }
             scanning -> "در حال بررسی آهنگ‌ها…"
             !hasAudio() && tracks.isEmpty() -> "برای دسترسی به آهنگ‌ها پایین بکش"
             adapter.items.isEmpty() -> "هنوز آهنگی اینجا نیست"
@@ -655,10 +720,19 @@ class MainActivity : Activity() {
                 else -> muted
             })
             r.download.visibility = if(t.isPreview) View.VISIBLE else View.GONE
-            r.close.visibility = r.download.visibility
+            r.close.set(if (t.isPreview) "close" else "more",muted,
+                if (t.isPreview) "حذف پیشنهاد" else "گزینه‌های " + t.title)
             r.download.contentDescription = "دانلود " + t.title
             r.download.setOnClickListener { SongSearch.show(this@MainActivity,io,t) }
             r.close.setOnClickListener {
+                if (!t.isPreview) {
+                    PopupMenu(this@MainActivity,r.close).apply {
+                        menu.add("حذف از گوشی")
+                        setOnMenuItemClickListener { confirmDelete(t); true }
+                        show()
+                    }
+                    return@setOnClickListener
+                }
                 signals.bump(t.key,"dismiss")
                 suggestions = suggestions.filterNot { it.track.key == t.key }; render()
             }

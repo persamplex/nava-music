@@ -15,7 +15,7 @@ object Explore {
         LookupPacer.apple.acquire(!metadataOnly)
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 12000; conn.readTimeout = 12000
-        conn.setRequestProperty("User-Agent", "Nava/2.0")
+        conn.setRequestProperty("User-Agent", "Nava/2.1")
         val text = try {
             if (conn.responseCode == 429) LookupPacer.apple.throttle(conn.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L)
             conn.inputStream.bufferedReader().use { it.readText() }
@@ -57,13 +57,15 @@ object Explore {
 
     fun terms(profile: Profile, genre: String): List<String> {
         val styles = if (genre.isNotEmpty()) listOf(genre) else
-            profile.genres.take(5).map { it.first }.ifEmpty { listOf("رپ فارسی","پاپ فارسی","سنتی") }
+            profile.genres.take(3).filter { it.second >= profile.genres.first().second * 0.20 }.map { it.first }.ifEmpty { listOf("رپ فارسی","پاپ فارسی","سنتی") }
         val artists = profile.artists.take(40).map { it.first }.filter { it != "نامشخص" }
-        val related = styles.flatMap { style ->
-            seeds[style]?.split('|') ?: seeds[style.removeSuffix(" خارجی")]?.split('|') ?: KB.similarArtists(style)
-        }
-        val preferred = artists.take(8).shuffled().take(2)
-        return (preferred + related.shuffled().take(3)).shuffled().plus((related + artists).shuffled())
+        fun similar(style: String) = seeds[style]?.split('|')
+            ?: seeds[style.removeSuffix(" خارجی")]?.split('|') ?: KB.similarArtists(style)
+        val primary = similar(styles.first()).shuffled()
+        val related = styles.drop(1).flatMap(::similar).shuffled()
+        val preferred = artists.take(3).randomOrNull()
+        return (listOfNotNull(preferred,primary.firstOrNull()) + primary.drop(1).take(2) +
+            artists.take(6).shuffled() + (related + primary + artists).shuffled())
             .distinctBy { it.lowercase() }
     }
 
@@ -80,15 +82,19 @@ object Explore {
             for (t in found) {
                 val style = t.tags.genre
                 if (genre.isNotEmpty() && style != genre) continue
+                if (genre.isEmpty() && profile.genres.firstOrNull()?.first?.let {
+                        it.endsWith("فارسی") || it == "سنتی" } == true &&
+                    style.endsWith("خارجی") && profile.genres.take(2).none { it.first == style }) continue
                 val key = identity(t)
                 if (key in seen || (t.id > 0 && t.id in ids) || library.contains(t) || signals.isDismissed(t.key)) continue
                 seen.add(key)
                 if (t.id > 0) ids.add(t.id)
                 val affinity = profile.genres.take(4).indexOfFirst { it.first == style }
-                val score = (if (affinity >= 0) (4-affinity)*0.45 else 0.0) +
-                    (if (profile.artists.take(12).any { it.first.equals(t.artist,true) }) 1.0 else 0.0) +
+                val genreWeight = profile.genres.getOrNull(affinity)?.second ?: 0.0
+                val score = 6.0 * genreWeight +
+                    (if (profile.artists.take(12).any { it.first.equals(t.artist,true) }) 2.0 else 0.0) +
                     (if (profile.moods.take(2).any { it.first in t.tags.moods }) 0.6 else 0.0) +
-                    kotlin.random.Random.nextDouble(2.5)
+                    kotlin.random.Random.nextDouble(1.5)
                 pool[key] = Suggestion(t,style,score)
                 for (artist in t.artist.split(" & ",", ")) {
                     if (artist.length in 2..80 && artist != "نامشخص" && queued.add(artist.lowercase()))
@@ -110,7 +116,7 @@ object Explore {
                 val range = if (fresh) candidates.takeWhile { it.track.key !in recent } else candidates
                 if (picks.size >= 8 && counts.size == 1 && range.all { (counts[it.track.artist] ?: 0) >= 5 } && queries.isNotEmpty()) break
                 val next = range.minByOrNull {
-                    (counts[it.track.artist] ?: 0) + if (it.track.artist == picks.lastOrNull()?.track?.artist) 2 else 0
+                    (counts[it.track.artist] ?: 0) + (if (it.track.artist == picks.lastOrNull()?.track?.artist) 2 else 0) - it.score*0.6
                 } ?: break
                 picks.add(next)
                 candidates.remove(next)

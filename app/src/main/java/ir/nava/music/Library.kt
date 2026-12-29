@@ -17,6 +17,7 @@ object Library {
         val parts = clean.split(Regex("""\s*[-–—|]\s+|\s+[-–—|]\s*"""),limit=2)
         val split = if (parts.size == 1 && clean.count { it == '-' } == 1) clean.split('-') else parts
         val artist = if (split.size == 2) split.first().trim().ifBlank { "نامشخص" } else "نامشخص"
+        if (artist == "نامشخص") ArtistNames.fromTitle(clean.replace('-', ' '))?.let { return it }
         return artist to split.last().replace('-', ' ').trim().ifBlank { "نامشخص" }
     }
     fun read(context: Context): List<Track> {

@@ -28,6 +28,21 @@ class PlayerService : Service() {
         var signals: Signals? = null
         private var instance: PlayerService? = null
         val current: Track? get() = queue.getOrNull(index)
+        fun removeLocal(uri: String) {
+            val previous = current
+            queue = queue.filterNot { !it.isPreview && it.uri == uri }
+            index = queue.indexOfFirst { it.key == previous?.key }
+            if (previous != null && index < 0) {
+                playing = false
+                instance?.apply {
+                    player?.release()
+                    player = null
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+                listener?.invoke()
+            }
+        }
         fun positionMs(): Int = try { instance?.player?.currentPosition ?: 0 } catch (e: Exception) { 0 }
         fun durationMs(): Int = try { instance?.player?.duration ?: 0 } catch (e: Exception) { 0 }
         fun seekTo(ms: Int) { try { instance?.player?.seekTo(ms) } catch (e: Exception) {} }

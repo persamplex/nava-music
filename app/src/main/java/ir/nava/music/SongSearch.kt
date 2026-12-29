@@ -85,6 +85,13 @@ internal object SongSearch {
         }
     }
 
+    fun verified(track: Track, result: Result): Result {
+        if (result.songs.isEmpty()) return result
+        val options = result.songs.filter { ArtistNames.accepts(track,it.filename) }.distinctBy { it.link }
+        return if (options.isNotEmpty()) Result(result.message,options)
+        else Result("نسخه‌ای با نام و خوانندهٔ همین آهنگ پیدا نشد",retry=true)
+    }
+
     fun show(activity: Activity, executor: Executor, track: Track) {
         val queries = variants(track.title, track.artist)
         if (queries.isEmpty() || track.title.isBlank()) {
@@ -100,14 +107,14 @@ internal object SongSearch {
         executor.execute {
             var attempt = 0
             val result = try {
-                var response = search(queries.first())
+                var response = verified(track,search(queries.first()))
                 while (response.retry && attempt < queries.lastIndex) {
                     if (cancelled.get()) return@execute
                     val next = queries[++attempt]
                     activity.runOnUiThread {
                         if (loading.isShowing) loading.setMessage("جست‌وجو با عنوان «$next»…")
                     }
-                    response = search(next)
+                    response = verified(track,search(next))
                 }
                 response
             } catch (_: Exception) {
@@ -119,12 +126,10 @@ internal object SongSearch {
                 val songs = result.songs
                 when {
                     songs.isEmpty() -> Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
-                    attempt == 0 && songs.size == 1 && track.artist.isNotBlank() &&
-                        (songs.first().filename + " " + songs.first().title).contains(track.artist, true) ->
-                        download(activity, songs.first())
+                    songs.size == 1 -> download(activity, songs.first())
                     else -> AlertDialog.Builder(activity)
                         .setTitle("دانلود ${track.title} • ${track.artist}")
-                        .setItems(songs.map { "${it.title}\n${it.filename}" }.toTypedArray()) { _, index ->
+                        .setItems(songs.map { it.filename }.toTypedArray()) { _, index ->
                             download(activity, songs[index])
                         }
                         .setNegativeButton("لغو", null).show()

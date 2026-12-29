@@ -59,6 +59,10 @@ class Glyph(context: Context, name: String, label: String, var ink: Int, val siz
             "pause" -> { bar(5f,4f,5f,16f); bar(14f,4f,5f,16f) }
             "down" -> line(5,9,12,16,19,9)
             "download" -> { line(12,3,12,15); line(7,10,12,15,17,10); line(4,16,4,20,20,20,20,16) }
+            "more" -> {
+                pen.style = Paint.Style.FILL
+                for (y in listOf(4f,12f,20f)) c.drawCircle(12f,y,2f,pen)
+            }
             "close" -> { line(6,6,18,18); line(6,18,18,6) }
             "shuffle" -> { line(3,6,6,6,17,18,21,18); line(3,18,6,18,9,15);line(14,9,17,6,21,6);line(18,3,21,6,18,9);line(18,15,21,18,18,21) }
             "repeat" -> { line(3,13,3,8,5,6,20,6,17,3);line(17,9,20,6);line(21,11,21,16,19,18,4,18,7,21);line(7,15,4,18) }
