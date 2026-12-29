@@ -34,7 +34,6 @@ class MainActivity : Activity() {
     private lateinit var list: ListView
     private lateinit var tasteText: TextView
     private lateinit var classificationBox: LinearLayout
-    private lateinit var classificationBar: ProgressBar
     private lateinit var classificationText: TextView
     private lateinit var classificationRetry: TextView
     private var retryingLookup = false
@@ -2287,8 +2286,7 @@ class MainActivity : Activity() {
         titles.put(heading,-1)
         titles.put(tasteText,-1)
         // Classification replaces (rather than adds to) the library subtitle.
-        // Keep its actual percent, a small fixed-width indicator and retry
-        // affordance in the same line as the rest of the header.
+        // User prefers a text-only progress subtitle, with retry on error.
         classificationBox = row().apply {
             visibility = View.GONE
             gravity = Gravity.CENTER_VERTICAL
@@ -2298,17 +2296,6 @@ class MainActivity : Activity() {
             includeFontPadding = false
         }
         classificationBox.put(classificationText,0,-2,1f)
-        classificationBar = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progressTintList = android.content.res.ColorStateList.valueOf(accent)
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(panel)
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(accent)
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        val narrowHeader = resources.configuration.screenWidthDp < 360
-        classificationBox.put(classificationBar,if(narrowHeader) 48 else 64,5)
-        (classificationBar.layoutParams as LinearLayout.LayoutParams).marginStart = dp(5)
         classificationRetry = label("تلاش دوباره",11,accent,true).apply {
             visibility = View.GONE
             gravity = Gravity.CENTER
@@ -2630,16 +2617,6 @@ class MainActivity : Activity() {
         if (!show) return
         val needsRetry = !scanning && !retryingLookup && progress.needsRetry
         classificationRetry.visibility = if (needsRetry) View.VISIBLE else View.GONE
-        val barWidth = dp(when {
-            needsRetry -> 36
-            resources.configuration.screenWidthDp < 360 -> 48
-            else -> 64
-        })
-        if (classificationBar.layoutParams.width != barWidth) {
-            classificationBar.layoutParams = classificationBar.layoutParams.apply { width = barWidth }
-        }
-        classificationBar.isIndeterminate = scanning
-        if (!scanning) classificationBar.progress = progress.percent
         val percent = faNum(progress.percent) + "٪"
         classificationText.text = when {
             scanning -> "خواندن کتابخانه…"
