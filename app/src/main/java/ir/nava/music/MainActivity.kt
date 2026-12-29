@@ -79,6 +79,7 @@ class MainActivity : Activity() {
     private lateinit var npShade: View
     private var npBgKey: String? = null
     private lateinit var npDownload: Glyph
+    private lateinit var npShare: Glyph
     private val nav = mutableListOf<Pair<Glyph,TextView>>()
     private val adapter = Songs()
     private var scanning = false
@@ -269,6 +270,34 @@ class MainActivity : Activity() {
         Telemetry.flush()
     }
     private fun showDownload(t: Track) { pendingDownload(t); SongSearch.show(this, io, t) }
+    private fun shareLocal(t: Track) {
+        if (t.isPreview) return
+        val uri = runCatching { Uri.parse(t.uri) }.getOrNull()
+        if (uri == null || uri.scheme != "content") {
+            toast("اشتراک‌گذاری این آهنگ ممکن نیست"); return
+        }
+        val mime = runCatching { contentResolver.getType(uri) }.getOrNull()
+            ?.takeIf { it.startsWith("audio/") } ?: "audio/*"
+        val label = listOf(t.artist, t.title)
+            .filter { it.isNotBlank() && it != "نامشخص" }.joinToString(" - ")
+            .ifBlank { "آهنگ" }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TITLE, label)
+            putExtra(Intent.EXTRA_SUBJECT, label)
+            putExtra(Intent.EXTRA_TEXT, label)
+            clipData = ClipData.newUri(contentResolver, label, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(Intent.createChooser(send, "اشتراک‌گذاری آهنگ").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+        } catch (_: Exception) {
+            toast("برنامه‌ای برای اشتراک‌گذاری پیدا نشد")
+        }
+    }
     private val downloads = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L)
@@ -1446,7 +1475,16 @@ class MainActivity : Activity() {
         npDownload = icon("download","دانلود",accent) {
             PlayerService.current?.let { showDownload(it) }
         }
-        top.put(npDownload,48,48); sheet.put(top,-1,58)
+        npShare = icon("share","اشتراک‌گذاری آهنگ",accent) {
+            val current = PlayerService.current
+            val local = current?.let { song -> tracks.firstOrNull { it.key == song.key } ?: song }
+            local?.let { shareLocal(it) }
+        }
+        // One top-left slot: download for previews, share for local files.
+        top.put(FrameLayout(this).apply {
+            addView(npDownload,FrameLayout.LayoutParams(-1,-1))
+            addView(npShare,FrameLayout.LayoutParams(-1,-1))
+        },48,48); sheet.put(top,-1,58)
         npArt = object: Sleeve(26) {
             override fun onMeasure(w:Int,h:Int) {
                 val n = minOf(MeasureSpec.getSize(w),MeasureSpec.getSize(h))
@@ -1571,6 +1609,8 @@ class MainActivity : Activity() {
         miniArtist.text = t.artist
         npArtist.text = listOf(t.artist,t.tags.genre).distinct().filter { it != "نامشخص" }.joinToString("  ·  ").ifBlank { "هنرمند نامشخص" }
         npDownload.visibility = if (t.isPreview) View.VISIBLE else View.INVISIBLE
+        npShare.visibility = if (t.isPreview) View.INVISIBLE else View.VISIBLE
+        npShare.contentDescription = "اشتراک‌گذاری " + t.title
         listOf(miniPlay,npPlay).forEach {
             if(PlayerService.playing) it.set("pause",it.ink,"مکث") else it.set("play",it.ink,"پخش")
             it.spinner = PlayerService.loading || PlayerService.buffering

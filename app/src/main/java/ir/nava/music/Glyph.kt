@@ -118,6 +118,12 @@ class Glyph(context: Context, name: String, label: String, var ink: Int, val siz
             }
             "down" -> line(5,9,12,16,19,9)
             "download" -> { line(12,3,12,15); line(7,10,12,15,17,10); line(4,16,4,20,20,20,20,16) }
+            "share" -> {
+                line(8,11,16,6); line(8,13,16,18)
+                pen.style = Paint.Style.FILL
+                c.drawCircle(6f,12f,3f,pen); c.drawCircle(18f,5f,3f,pen)
+                c.drawCircle(18f,19f,3f,pen)
+            }
             "more" -> {
                 pen.style = Paint.Style.FILL
                 for (y in listOf(4f,12f,20f)) c.drawCircle(12f,y,2f,pen)
