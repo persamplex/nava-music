@@ -11,12 +11,17 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import android.os.Handler
+import android.os.Looper
 
 internal object SongSearch {
     private const val BASE = "https://music.saow.dpdns.org/api/v1"
     data class Song(val title: String, val filename: String, val link: String)
-    data class Result(val message: String, val songs: List<Song> = emptyList(), val retry: Boolean = false)
+    enum class Outcome { OPTIONS, MISS, PARTIAL, INVALID, REJECTED, UNAVAILABLE, TIMEOUT }
+    data class Result(val message: String, val songs: List<Song> = emptyList(),
+                      val retry: Boolean = false, val outcome: Outcome = Outcome.UNAVAILABLE)
 
     fun normalize(input: String) = input.trim().replace(Regex("[\\s\\p{Z}]+"), " ")
         .map { if (it in '۰'..'۹' || it in '٠'..'٩') it.digitToInt().digitToChar() else it }
@@ -54,85 +59,113 @@ internal object SongSearch {
             if (link != expected && !link.startsWith("$expected?v=")) return@mapNotNull null
             Song(row.getString("title"), row.getString("filename"), link)
         }
-        val message = when {
-            songs.isNotEmpty() -> "برای دانلود، نسخهٔ موردنظر را انتخاب کن"
-            rows.length() > 0 -> "لینک معتبر پیدا نشد"
-            json.getString("status") == "partial" -> "جست‌وجو کامل نشد. کمی بعد دوباره تلاش کن"
-            else -> "برای این آهنگ لینک تأییدشده‌ای پیدا نشد"
+        return when {
+            songs.isNotEmpty() -> Result("برای دانلود، نسخهٔ موردنظر را انتخاب کن",songs,outcome=Outcome.OPTIONS)
+            rows.length() > 0 -> Result("لینک معتبر پیدا نشد",outcome=Outcome.INVALID)
+            json.getString("status") == "partial" -> Result("جست‌وجو کامل نشد. کمی بعد دوباره تلاش کن",outcome=Outcome.PARTIAL)
+            json.getString("status") == "no_confirmed_match" -> Result("برای این آهنگ لینک تأییدشده‌ای پیدا نشد",retry=true,outcome=Outcome.MISS)
+            else -> Result("سرویس جست‌وجو فعلاً در دسترس نیست",outcome=Outcome.UNAVAILABLE)
         }
-        return Result(message, songs, rows.length() == 0 && json.getString("status") == "no_confirmed_match")
     }
 
-    internal fun search(q: String, background: Boolean = false): Result {
+    private fun search(q: String, deadline: LookupDeadline): Result {
         val url = URL("$BASE/search?q=" + URLEncoder.encode(q, "UTF-8"))
-        if (background) LookupPacer.persian.acquire()
         val connection = url.openConnection() as HttpURLConnection
         return try {
-            connection.connectTimeout = 10000
-            connection.readTimeout = 25000
+            connection.connectTimeout = deadline.timeout(6000)
+            connection.readTimeout = deadline.timeout()
             connection.instanceFollowRedirects = false
-            if (connection.responseCode == 429) LookupPacer.persian.throttle(connection.getHeaderField("Retry-After")?.toLongOrNull() ?: 60L)
-            if (background && connection.responseCode != 200) throw java.io.IOException("metadata unavailable")
-            when (connection.responseCode) {
-                200 -> connection.inputStream.bufferedReader().use { parse(it.readText()) }
-                400 -> Result("عنوان باید بین ۱ تا ۱۵۰ نویسه باشد")
-                429 -> Result("سرویس شلوغ است. یک دقیقه بعد دوباره تلاش کن")
-                else -> Result("سرویس جست‌وجو فعلاً در دسترس نیست")
+            val code = connection.responseCode
+            when (code) {
+                200 -> parse(deadline.body(connection))
+                400 -> Result("عنوان باید بین ۱ تا ۱۵۰ نویسه باشد",outcome=Outcome.INVALID)
+                429 -> Result("سرویس شلوغ است. یک دقیقه بعد دوباره تلاش کن",outcome=Outcome.UNAVAILABLE)
+                else -> Result("سرویس جست‌وجو فعلاً در دسترس نیست",outcome=Outcome.UNAVAILABLE)
             }
-        } finally {
-            connection.disconnect()
-        }
+        } finally { connection.disconnect() }
     }
 
     fun verified(track: Track, result: Result): Result {
         if (result.songs.isEmpty()) return result
-        val options = result.songs.filter { ArtistNames.accepts(track,it.filename) }.distinctBy { it.link }
-        return if (options.isNotEmpty()) Result(result.message,options)
-        else Result("نسخه‌ای با نام و خوانندهٔ همین آهنگ پیدا نشد",retry=true)
+        // Strip only explicit filename/site noise from the local title.
+        // The existing exact title AND credited-artist gate is unchanged.
+        val identity = track.copy(title=LocalLookupNames.cleanTitle(track.title))
+        val options = result.songs.filter { ArtistNames.accepts(identity,it.filename) }.distinctBy { it.link }
+        return if (options.isNotEmpty()) Result(result.message,options,outcome=Outcome.OPTIONS)
+        else Result("نسخه‌ای با نام و خوانندهٔ همین آهنگ پیدا نشد",outcome=Outcome.REJECTED)
     }
 
-    fun show(activity: Activity, executor: Executor, track: Track) {
-        val queries = variants(track.title, track.artist)
+    private val foregroundWorker = Executors.newSingleThreadExecutor()
+    private val activeLookup = AtomicBoolean()
+    fun show(activity: Activity, track: Track) {
+        val clean = LocalLookupNames.cleanTitle(track.title)
+        val who = normalize(track.artist).takeUnless { it == "نامشخص" }.orEmpty()
+        val preferred = listOf(clean) + (if(who.isNotBlank()) listOf("$who $clean") else emptyList())
+        val queries = LookupDeadline.distinctQueries((preferred + variants(clean,track.artist))
+            .filter { it.codePointCount(0,it.length) in 1..150 })
         if (queries.isEmpty() || track.title.isBlank()) {
             Toast.makeText(activity, "عنوان آهنگ برای جست‌وجو معتبر نیست", Toast.LENGTH_SHORT).show()
             return
         }
+        if (!activeLookup.compareAndSet(false,true)) {
+            Toast.makeText(activity,"جست‌وجوی قبلی هنوز در حال پایان است",Toast.LENGTH_SHORT).show()
+            return
+        }
         val loading = NavaLoadingDialog(activity).show()
-        val cancelled = java.util.concurrent.atomic.AtomicBoolean()
+        val cancelled = AtomicBoolean()
         loading.setOnDismissListener { cancelled.set(true) }
         val searchStarted = System.currentTimeMillis()
         Telemetry.log("download_search", JSONObject().put("stage", "start")
             .put("queryVariants", queries.size))
-        executor.execute {
-            var attempt = 0
-            val result = try {
-                var response = verified(track,search(queries.first()))
-                while (response.retry && attempt < queries.lastIndex) {
-                    if (cancelled.get()) return@execute
-                    val next = queries[++attempt]
-                    response = verified(track,search(next))
-                }
-                response
-            } catch (e: Exception) {
-                Telemetry.log("download_search", JSONObject().put("stage", "error")
-                    .put("attempts", attempt + 1)
-                    .put("errorCategory", if (e is java.io.IOException) "network" else "other")
-                    .put("durationMs", System.currentTimeMillis() - searchStarted))
-                Result("جست‌وجو انجام نشد. اتصال اینترنت را بررسی کن")
+        val ui = Handler(Looper.getMainLooper())
+        val uiTimeout = Runnable {
+            if (loading.isShowing && !activity.isFinishing && !activity.isDestroyed) {
+                loading.dismiss()
+                Telemetry.log("download_search",JSONObject().put("stage","result")
+                    .put("outcome","timeout").put("durationMs",System.currentTimeMillis()-searchStarted))
+                Telemetry.flush()
+                Toast.makeText(activity,"زمان جست‌وجو تمام شد؛ دوباره تلاش کن",Toast.LENGTH_LONG).show()
             }
+        }
+        ui.postDelayed(uiTimeout,18_500)
+        foregroundWorker.execute {
+            var attempts = 0
+            val deadline = LookupDeadline(18_000L)
+            val result = LookupPacer.foregroundLookup {
+                try {
+                    var response = Result("جست‌وجو کامل نشد. کمی بعد دوباره تلاش کن",outcome=Outcome.PARTIAL)
+                    for (query in queries) {
+                        if (cancelled.get()) break
+                        if (attempts > 0 && deadline.remaining() < 4000L) {
+                            response = Result("جست‌وجو کامل نشد. کمی بعد دوباره تلاش کن",outcome=Outcome.PARTIAL)
+                            break
+                        }
+                        attempts++
+                        response = verified(track,search(query,deadline))
+                        // Never retry a timeout, partial response or rejected identity.
+                        if (!response.retry || response.songs.isNotEmpty()) break
+                    }
+                    response
+                } catch (_: java.net.SocketTimeoutException) {
+                    Result("زمان جست‌وجو تمام شد؛ دوباره تلاش کن",outcome=Outcome.TIMEOUT)
+                } catch (_: Exception) {
+                    Result("جست‌وجو انجام نشد. اتصال اینترنت را بررسی کن",outcome=Outcome.UNAVAILABLE)
+                }
+            }
+            activeLookup.set(false)
             activity.runOnUiThread {
+                ui.removeCallbacks(uiTimeout)
                 if (!loading.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 loading.dismiss()
                 val songs = result.songs
-                val outcome = when {
-                    songs.isNotEmpty() -> "options"
-                    "کامل نشد" in result.message -> "partial"
-                    "لینک معتبر" in result.message -> "invalid_link"
-                    "در دسترس نیست" in result.message || "شلوغ" in result.message -> "unavailable"
-                    else -> "no_match"
+                val outcome = when(result.outcome) {
+                    Outcome.MISS -> "no_match"
+                    Outcome.INVALID -> "invalid_link"
+                    Outcome.REJECTED -> "identity_rejected"
+                    else -> result.outcome.name.lowercase()
                 }
                 Telemetry.log("download_search", JSONObject().put("stage", "result")
-                    .put("attempts", attempt + 1).put("options", songs.size)
+                    .put("attempts", attempts).put("options", songs.size)
                     .put("outcome", outcome)
                     .put("durationMs", System.currentTimeMillis() - searchStarted))
                 Telemetry.flush()

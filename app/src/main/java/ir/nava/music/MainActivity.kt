@@ -395,7 +395,7 @@ class MainActivity : Activity() {
             toast("سکه کافی برای دانلود نداری")
             return
         }
-        pendingDownload(t); SongSearch.show(this, io, t)
+        pendingDownload(t); SongSearch.show(this, t)
     }
     private fun shareLocal(t: Track) {
         if (t.isPreview) return

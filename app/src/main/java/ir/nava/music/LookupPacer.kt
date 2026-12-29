@@ -25,7 +25,7 @@ internal class LookupPacer(private val interval: Long) {
     }
     private fun awaitTurn(interactive: Boolean) {
         while (true) {
-            if (!interactive && foreground.get() > 0) { Thread.sleep(100); continue }
+            if (!interactive && (foreground.get() > 0 || activeLookups.get() > 0)) { Thread.sleep(100); continue }
             val wait = reserve(SystemClock.elapsedRealtime())
             if (wait == 0L) return
             if (wait > interval) throw IOException("Catalog cooldown")
@@ -34,6 +34,12 @@ internal class LookupPacer(private val interval: Long) {
     }
     companion object {
         val apple = LookupPacer(700)
-        val persian = LookupPacer(2300)
+        // The independent title-only endpoint allows 20 cold requests per minute.
+        val persian = LookupPacer(3200)
+        private val activeLookups = java.util.concurrent.atomic.AtomicInteger()
+        fun <T> foregroundLookup(block: () -> T): T {
+            activeLookups.incrementAndGet()
+            try { return block() } finally { activeLookups.decrementAndGet() }
+        }
     }
 }

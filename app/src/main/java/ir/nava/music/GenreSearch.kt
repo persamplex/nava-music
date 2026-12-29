@@ -42,7 +42,7 @@ internal class GenreSearch(context: Context) {
     private fun key(t: Track) = "song:" + t.artist.lowercase() + "|" + t.title.lowercase()
     private fun record(t: Track): JSONObject = records.getOrPut(key(t)) {
         val data = cache.getString(key(t),null)?.let { JSONObject(it) } ?: JSONObject()
-        if (!data.has("genre") && data.optInt("revision") < 3) JSONObject() else data
+        if (!data.has("genre") && data.optInt("revision") < 4) JSONObject() else data
     }
     private fun save(t: Track, data: JSONObject) {
         records[key(t)] = data
@@ -59,7 +59,7 @@ internal class GenreSearch(context: Context) {
     private fun artists(raw: String) = raw.split(Regex("""(?i)\s*(?:[,،&/+]| feat\.? | ft\.? | x | و )\s*"""))
         .map(::norm).filter { it.isNotBlank() && it != "نامشخص" }.toSet()
 
-    private fun tidy(s: String) = SongSearch.normalize(s)
+    private fun tidy(s: String) = SongSearch.normalize(LocalLookupNames.cleanTitle(s))
         .replace(Regex("""(?i)(?:^|[\s(\[])(?:feat\.?|ft\.?|featuring)\s+.*"""),"")
         .replace(Regex("""\s*[\[(]?(?:128|192|256|320)(?:kbps)?[\])]?$"""),"")
         .replace(Regex("""(?<=[a-z])(?=[A-Z])""")," ").trim().ifBlank { s }
@@ -79,20 +79,6 @@ internal class GenreSearch(context: Context) {
         }
         val close = hits.filter { t.durationMs > 0 && it.durationMs > 0 && kotlin.math.abs(it.durationMs-t.durationMs) <= 5000 }
         return close.ifEmpty { hits }.distinctBy { norm(it.artist) to it.tags.genre }.singleOrNull()
-    }
-
-    fun persianMatch(t: Track, songs: List<SongSearch.Song>): Track? {
-        val candidates = songs.mapNotNull { song ->
-            val (artist,title) = Library.names(song.filename)
-            if (artist == "نامشخص") return@mapNotNull null
-            val candidate = t.copy(artist=artist,title=title,catalogGenre="Persian",id=0L)
-            val faTitle = norm(tidy(t.title))
-            if (faTitle.length >= 4 && faTitle.any { it in 'آ'..'ی' } &&
-                faTitle in norm(song.title) && norm(t.artist) in norm(song.title) && t.artist != "نامشخص") {
-                candidate.copy(artist=t.artist,title=t.title)
-            } else candidate
-        }
-        return match(t,candidates)
     }
 
     fun artistMatch(name: String, hits: List<Track>): String? {
@@ -144,7 +130,7 @@ internal class GenreSearch(context: Context) {
             if (!pending(t)) continue
             val candidates = byTitle[norm(tidy(t.title))] ?: continue
             val r = match(t,candidates) ?: continue
-            val data = JSONObject().put("revision",3).put("id",r.id)
+            val data = JSONObject().put("revision",4).put("id",r.id)
                 .put("artist",r.artist).put("title",r.title).put("genre",r.catalogGenre)
                 .put("source","track").put("until",System.currentTimeMillis()+60L*86400000L)
             records[key(t)] = data
@@ -166,17 +152,17 @@ internal class GenreSearch(context: Context) {
 
     fun lookup(t: Track) {
         val now = System.currentTimeMillis()
-        val title = tidy(t.title).take(150)
+        val title = tidy(LocalLookupNames.cleanTitle(t.title)).take(150)
         val query = listOf(t.artist,title).filter { it != "نامشخص" }.joinToString(" ").take(150)
         var failed = false
         fun <T> attempt(block: () -> T): T? = try { block() } catch (_: Exception) { failed = true; null }
         val exact = attempt { match(t,Explore.search(query,15,true)) }
         val local = if (exact == null && usePersian && enabled) attempt {
-            persianMatch(t,SongSearch.search(title,true).songs)
+            if (PersianTitleMetadata.confirm(t)) t.copy(catalogGenre="Persian") else null
         } else null
         val who = local?.artist ?: t.artist
         val inferred = if (exact == null && enabled && who != "نامشخص") attempt { artistGenre(who) } else null
-        val data = JSONObject().put("revision",3)
+        val data = JSONObject().put("revision",4)
         val old = record(t)
         val genre = exact?.catalogGenre ?: inferred
         when {
