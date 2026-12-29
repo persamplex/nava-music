@@ -60,6 +60,8 @@ object Updater {
                 val j = JSONObject(conn.inputStream.bufferedReader().readText())
                 val remote = j.optInt("versionCode", 0)
                 val local = act.packageManager.getPackageInfo(act.packageName, 0).longVersionCode.toInt()
+                Telemetry.log("update_check", JSONObject().put("local", local).put("remote", remote)
+                    .put("available", isNewer(remote, local)))
                 if (!isNewer(remote, local)) return@execute
                 val name = j.optString("versionName", "")
                 val notes = j.optString("notesFa", "")

@@ -104,6 +104,9 @@ internal object SongSearch {
             .setNegativeButton("لغو", null).show()
         val cancelled = java.util.concurrent.atomic.AtomicBoolean()
         loading.setOnDismissListener { cancelled.set(true) }
+        val searchStarted = System.currentTimeMillis()
+        Telemetry.log("download_search", JSONObject().put("stage", "start")
+            .put("queryVariants", queries.size))
         executor.execute {
             var attempt = 0
             val result = try {
@@ -117,22 +120,46 @@ internal object SongSearch {
                     response = verified(track,search(next))
                 }
                 response
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Telemetry.log("download_search", JSONObject().put("stage", "error")
+                    .put("attempts", attempt + 1)
+                    .put("errorCategory", if (e is java.io.IOException) "network" else "other")
+                    .put("durationMs", System.currentTimeMillis() - searchStarted))
                 Result("جست‌وجو انجام نشد. اتصال اینترنت را بررسی کن")
             }
             activity.runOnUiThread {
                 if (!loading.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 loading.dismiss()
                 val songs = result.songs
+                val outcome = when {
+                    songs.isNotEmpty() -> "options"
+                    "کامل نشد" in result.message -> "partial"
+                    "لینک معتبر" in result.message -> "invalid_link"
+                    "در دسترس نیست" in result.message || "شلوغ" in result.message -> "unavailable"
+                    else -> "no_match"
+                }
+                Telemetry.log("download_search", JSONObject().put("stage", "result")
+                    .put("attempts", attempt + 1).put("options", songs.size)
+                    .put("outcome", outcome)
+                    .put("durationMs", System.currentTimeMillis() - searchStarted))
+                Telemetry.flush()
                 when {
                     songs.isEmpty() -> Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
-                    songs.size == 1 -> download(activity, songs.first())
+                    songs.size == 1 -> {
+                        Telemetry.log("download_select", JSONObject().put("options", 1).put("index", 0).put("auto", true))
+                        download(activity, songs.first())
+                    }
                     else -> AlertDialog.Builder(activity)
                         .setTitle("دانلود ${track.title} • ${track.artist}")
                         .setItems(songs.map { it.filename }.toTypedArray()) { _, index ->
+                            Telemetry.log("download_select", JSONObject()
+                                .put("options", songs.size).put("index", index).put("auto", false))
                             download(activity, songs[index])
                         }
-                        .setNegativeButton("لغو", null).show()
+                        .setNegativeButton("لغو") { _, _ ->
+                            Telemetry.log("download_select", JSONObject()
+                                .put("options", songs.size).put("index", -1).put("auto", false))
+                        }.show()
                 }
             }
         }
@@ -155,16 +182,22 @@ internal object SongSearch {
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 val manager = activity.getSystemService(Activity.DOWNLOAD_SERVICE) as DownloadManager
                 check(manager.enqueue(request) > 0)
+                Telemetry.log("download_start", JSONObject().put("method", "manager").put("ok", true))
                 Toast.makeText(activity, "در صف دانلود قرار گرفت • Download/Nava", Toast.LENGTH_LONG).show()
                 return true
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Telemetry.log("download_start", JSONObject().put("method", "manager").put("ok", false)
+                    .put("errorCategory", if (e is IllegalArgumentException) "bad_file_type" else "enqueue_failed"))
                 // Fall back to the exact item URL if the system cannot enqueue it.
             }
         }
         return try {
             activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
+            Telemetry.log("download_start", JSONObject().put("method", "browser").put("ok", true))
             true
         } catch (_: Exception) {
+            Telemetry.log("download_start", JSONObject().put("method", "browser").put("ok", false)
+                .put("errorCategory", "no_handler"))
             Toast.makeText(activity, "باز کردن لینک دانلود ممکن نیست", Toast.LENGTH_LONG).show()
             false
         }

@@ -16,6 +16,7 @@ import android.net.Uri
 import android.os.IBinder
 import android.os.PowerManager
 import kotlin.random.Random
+import org.json.JSONObject
 
 class PlayerService : Service() {
     companion object {
@@ -58,6 +59,7 @@ class PlayerService : Service() {
 
     override fun onCreate() {
         super.onCreate(); instance = this
+        Telemetry.init(this)
         if (signals == null) signals = Signals(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("play", "پخش نوا", NotificationManager.IMPORTANCE_LOW))
@@ -89,11 +91,14 @@ class PlayerService : Service() {
         val t = current ?: return; val sig = signals ?: return
         val dur = durationMs(); if (dur <= 0) return
         val ratio = positionMs().toDouble() / dur
-        when {
-            completed || ratio > 0.85 -> { sig.bump(t.key, "complete"); sig.bump(t.key, "stayed") }
-            ratio > 0.5 -> sig.bump(t.key, "stayed", 0.6)
-            ratio < 0.25 && System.currentTimeMillis() - startedAt > 3000 -> sig.bump(t.key, "skip")
+        val signal = when {
+            completed || ratio > 0.85 -> { sig.bump(t.key, "complete"); sig.bump(t.key, "stayed"); "complete" }
+            ratio > 0.5 -> { sig.bump(t.key, "stayed", 0.6); "stayed" }
+            ratio < 0.25 && System.currentTimeMillis() - startedAt > 3000 -> { sig.bump(t.key, "skip"); "skip" }
+            else -> null
         }
+        if (signal != null) Telemetry.log("signal", Telemetry.track(t)
+            .put("signal", signal).put("ratio", Math.round(ratio * 100) / 100.0))
     }
 
     private fun playCurrent() {
@@ -101,7 +106,10 @@ class PlayerService : Service() {
         val sig = signals
         // ریپیت: همان آهنگ دوباره یا برگشت سریع به آن = علاقه قوی
         if (sig != null) {
-            if (lastKey == t.key && System.currentTimeMillis() - lastEndAt < 10 * 60_000) sig.bump(t.key, "repeat")
+            if (lastKey == t.key && System.currentTimeMillis() - lastEndAt < 10 * 60_000) {
+                sig.bump(t.key, "repeat")
+                Telemetry.log("signal", Telemetry.track(t).put("signal", "repeat"))
+            }
             sig.bump(t.key, "plays")
         }
         lastKey = t.key
@@ -112,15 +120,29 @@ class PlayerService : Service() {
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 setWakeMode(applicationContext, PowerManager.PARTIAL_WAKE_LOCK)
                 setDataSource(applicationContext, Uri.parse(t.uri))
-                setOnPreparedListener { it.start(); playing = true; startedAt = System.currentTimeMillis(); update() }
+                setOnPreparedListener {
+                    it.start(); playing = true; startedAt = System.currentTimeMillis(); update()
+                    Telemetry.log("play_start", Telemetry.track(t))
+                    if (t.isPreview) Telemetry.log("preview_result", Telemetry.track(t).put("ok", true))
+                }
                 setOnCompletionListener {
                     recordStay(completed = true); lastEndAt = System.currentTimeMillis()
                     if (repeatOne) { signals?.bump(t.key, "repeat"); playCurrent() } else next(auto = true)
                 }
-                setOnErrorListener { _, _, _ -> playing = false; update(); true }
+                setOnErrorListener { _, what, extra ->
+                    playing = false; update()
+                    Telemetry.log("error", Telemetry.track(t).put("where", "player")
+                        .put("what", what).put("extra", extra))
+                    if (t.isPreview) Telemetry.log("preview_result", Telemetry.track(t).put("ok", false))
+                    true
+                }
                 prepareAsync()
             }
-        } catch (e: Exception) { playing = false }
+        } catch (e: Exception) {
+            playing = false
+            Telemetry.log("error", Telemetry.track(t).put("where", "play_current")
+                .put("error", e.javaClass.simpleName).put("message", (e.message ?: "").take(200)))
+        }
         startForeground(1, buildNotification())
         update()
     }

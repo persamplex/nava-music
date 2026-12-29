@@ -13,6 +13,8 @@ import android.provider.MediaStore
 import android.view.*
 import android.widget.*
 import java.net.URL
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -51,6 +53,9 @@ class MainActivity : Activity() {
     private val nav = mutableListOf<Pair<Glyph,TextView>>()
     private val adapter = Songs()
     private var scanning = false
+    @Volatile private var coverLoads = 0
+    @Volatile private var coverMs = 0L
+    @Volatile private var coverMissing = 0
     private var fetching = false
     private var rescan = false
     private var observing = false
@@ -182,8 +187,21 @@ class MainActivity : Activity() {
             io.execute {
                 val path = runCatching {
                     manager.query(DownloadManager.Query().setFilterById(id))?.use { c ->
-                        if (!c.moveToFirst() || c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) !=
-                            DownloadManager.STATUS_SUCCESSFUL) return@use null
+                        if (!c.moveToFirst()) return@use null
+                        val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        val bytes = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                        val bucket = when {
+                            bytes < 0 -> "unknown"; bytes < 1_000_000 -> "<1MB"
+                            bytes < 5_000_000 -> "1-5MB"; bytes < 10_000_000 -> "5-10MB"; else -> ">10MB"
+                        }
+                        // aggregate only: no title/filename/url/path in download logs
+                        Telemetry.log("download_result", JSONObject()
+                            .put("ok", status == DownloadManager.STATUS_SUCCESSFUL)
+                            .put("sizeBucket", bucket)
+                            .put("errorCategory", if (status == DownloadManager.STATUS_SUCCESSFUL) ""
+                                else "status_$status"))
+                        Telemetry.flush()
+                        if (status != DownloadManager.STATUS_SUCCESSFUL) return@use null
                         val uri = Uri.parse(c.getString(c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI)))
                         uri.path?.takeIf { uri.scheme == "file" && it.contains("/Download/Nava/") }
                     }
@@ -217,6 +235,9 @@ class MainActivity : Activity() {
         pendingDelete = savedInstanceState?.getString("deleteUri")
         signals = Signals(this)
         PlayerService.signals = signals
+        Telemetry.init(this)
+        Telemetry.log("app_open")
+        Telemetry.flush()
         window.statusBarColor = bg
         window.navigationBarColor = bg
         buildUi()
@@ -357,9 +378,25 @@ class MainActivity : Activity() {
                     tracks = it.map(catalog::cached)
                     updateStates()
                     suggestions = removeLocal(suggestions)
+                    Telemetry.log("library_scan", JSONObject()
+                        .put("count", it.size)
+                        .put("genres", Telemetry.shares(it.groupingBy { t -> t.tags.genre }.eachCount()
+                            .entries.map { e -> e.key to e.value.toDouble() }.sortedByDescending { e -> e.second }, 12))
+                        .put("unknownPct", if (it.isEmpty()) 0 else Math.round(
+                            it.count { t -> t.tags.genre == "نامشخص" } * 1000.0 / it.size) / 10.0)
+                        .put("topArtists", Telemetry.shares(it.groupingBy { t -> ArtistNames.primary(t.artist) }
+                            .eachCount().entries.map { e -> e.key to e.value.toDouble() }
+                            .sortedByDescending { e -> e.second }, 10)))
+                    Library.lastStats?.let { Telemetry.log("local_scan", it) }
+                    Telemetry.log("taste_snapshot", Telemetry.profile(recentProfile(tracks, signals)))
+                    Telemetry.flush()
                     if (visible && it.isNotEmpty() && !catalog.asked) onlineOptions()
                     searchNext()
-                }.onFailure { toast("خواندن آهنگ‌ها ممکن نشد") }
+                }.onFailure {
+                    Telemetry.log("error", JSONObject().put("where", "library_scan")
+                        .put("error", it.javaClass.simpleName).put("message", (it.message ?: "").take(200)))
+                    toast("خواندن آهنگ‌ها ممکن نشد")
+                }
                 render(reset && tab == 0)
                 if (rescan) { rescan = false; scan() }
             }
@@ -436,6 +473,19 @@ class MainActivity : Activity() {
                     }
                     suggestions = if (append) suggestions + next else next
                 }
+                val faNext = next.count { it.track.tags.genre.endsWith("فارسی") || it.track.tags.genre == "سنتی" }
+                Telemetry.log("explore_result", JSONObject()
+                    .put("append", append).put("style", genre).put("count", next.size)
+                    .put("persianPct", if (next.isEmpty()) 0 else Math.round(faNext * 1000.0 / next.size) / 10.0)
+                    .put("artists", Telemetry.shares(next.groupingBy { ArtistNames.primary(it.track.artist) }
+                        .eachCount().entries.map { e -> e.key to e.value.toDouble() }
+                        .sortedByDescending { e -> e.second }, 10))
+                    .put("genres", Telemetry.shares(next.groupingBy { it.track.tags.genre }
+                        .eachCount().entries.map { e -> e.key to e.value.toDouble() }
+                        .sortedByDescending { e -> e.second }, 10))
+                    .put("reasons", JSONArray(next.map { it.reason }.distinct().take(10)))
+                    .put("ended", ended))
+                Telemetry.flush()
                 exhausted = ended && next.isEmpty()
                 feedError = next.isEmpty() && !ended
                 autoMore = next.isNotEmpty()
@@ -645,6 +695,14 @@ class MainActivity : Activity() {
             chip(lookupFilter?.label ?: "وضعیت",lookupFilter != null) { chooseStatus() }
             chip(if (catalog.minSeconds == 0) "هر مدت" else "بیش از ${catalog.minSeconds} ثانیه",false) { chooseDuration() }
             chip(if (!catalog.enabled) "آنلاین خاموش" else if (catalog.usePersian) "آنلاین ترکیبی" else "فقط اپل",false) { onlineOptions() }
+            chip(if (Telemetry.enabled()) "لاگ زنده روشن" else "لاگ زنده خاموش", Telemetry.enabled()) {
+                val on = !Telemetry.enabled()
+                AlertDialog.Builder(this).setTitle("لاگ زنده نوا")
+                    .setMessage(if (on) "روشن می‌شود: فقط رفتار اکسپلور و سلیقه و خطاها برای بهتر شدن آپدیت‌ها به سرور خودت فرستاده می‌شود؛ مسیر فایل و محتوای آهنگ ارسال نمی‌شود."
+                        else "خاموش می‌شود و لاگ‌های ارسال‌نشده پاک می‌شوند.")
+                    .setPositiveButton(if (on) "روشن کن" else "خاموش کن") { _,_ -> Telemetry.setEnabled(on); render() }
+                    .setNegativeButton("لغو", null).show()
+            }
             genres.forEach { genre ->
                 chip(genre,genre == filter) { filter = genre; likedOnly = false; render(true) }
             }
@@ -673,6 +731,7 @@ class MainActivity : Activity() {
         g.set(if(liked) "liked" else "heart",if(liked) accent else muted,if(liked) "حذف از محبوب‌ها" else "افزودن به محبوب‌ها")
         g.setOnClickListener {
             signals.setLiked(t.key,!liked)
+            Telemetry.log(if (!liked) "like" else "unlike", Telemetry.track(t))
             g.scaleX = 0.76f; g.scaleY = 0.76f
             g.animate().scaleX(1f).scaleY(1f).setDuration(180).start()
             render()
@@ -734,6 +793,7 @@ class MainActivity : Activity() {
                     return@setOnClickListener
                 }
                 signals.bump(t.key,"dismiss")
+                Telemetry.log("dismiss", Telemetry.track(t))
                 suggestions = suggestions.filterNot { it.track.key == t.key }; render()
             }
             heart(r.like,t)
@@ -962,6 +1022,7 @@ class MainActivity : Activity() {
         iv.setImageBitmap(Cover.placeholder(t.title, t.artist))
         if (t.key in missing) return // قبلاً تلاش شده و کاور واقعی ندارد
         io.execute {
+            val coverStart = System.currentTimeMillis()
             var bmp: Bitmap? = null
             try {
                 bmp = if (!t.isPreview && t.albumId > 0) {
@@ -971,6 +1032,11 @@ class MainActivity : Activity() {
                     URL(t.artworkUrl).openStream().use { BitmapFactory.decodeStream(it) }
                 } else null
             } catch (e: Exception) {}
+            coverLoads++; coverMs += System.currentTimeMillis() - coverStart
+            if (bmp == null) coverMissing++
+            if (coverLoads % 20 == 0) Telemetry.log("cover_load", JSONObject()
+                .put("loads", coverLoads).put("avgMs", coverMs / coverLoads)
+                .put("missing", coverMissing).put("cacheSize", artCache.size()))
             if (bmp == null) handler.post { missing.add(t.key) } else artCache.put(t.key,bmp)
             if (bmp != null) handler.post {
                 if (iv.tag == t.key) {
