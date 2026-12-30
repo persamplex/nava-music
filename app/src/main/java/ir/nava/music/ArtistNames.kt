@@ -85,8 +85,8 @@ internal object ArtistNames {
             .filter { it.isNotBlank() && it != "نامشخص" && it != "unknown" }.toSet()
 
     /** Keep title and version exact. Credit order is not identity. Catalogs
-     * often omit guest credits: accept an exact title with its primary artist
-     * and a subset of the expected credits, never an unrelated artist. */
+     * may omit or add guest credits: accept an exact title with the primary
+     * artist present, without requiring identical guest lists. */
     fun accepts(track: Track, file: String): Boolean = accepts(track,file,"")
 
     fun accepts(track: Track, file: String, catalogTitle: String): Boolean {
@@ -99,8 +99,8 @@ internal object ArtistNames {
         fun exactPair(artist: String, name: String): Boolean {
             if (title(name) != target) return false
             val present = identityCredits(artist,name)
-            return present == expected || (present.isNotEmpty() && expected.containsAll(present) &&
-                (lead in present || fullCatalog))
+            return present == expected || lead in present ||
+                (fullCatalog && present.isNotEmpty() && expected.containsAll(present))
         }
         val (artist,name) = Library.names(file)
         if (artist != "نامشخص" && (exactPair(artist,name) || exactPair(name,artist))) return true
