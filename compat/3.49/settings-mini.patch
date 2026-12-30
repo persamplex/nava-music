@@ -1,0 +1,104 @@
+--- a/smali/ir/nava/music/MainActivity.smali
++++ b/smali/ir/nava/music/MainActivity.smali
+@@ -984,6 +984,8 @@
+ 
+ .field private settingsPage:Landroid/widget/FrameLayout;
+ 
++.field private miniHiddenForSettings:Z
++
+ .field private settingsRefresh:Lkotlin/jvm/functions/Function0;
+     .annotation system Ldalvik/annotation/Signature;
+         value = {
+@@ -34196,6 +34198,8 @@
+ 
+     invoke-virtual {v2, v1}, Landroid/widget/FrameLayout;->setLayoutParams(Landroid/view/ViewGroup$LayoutParams;)V
+ 
++    invoke-direct {p0}, Lir/nava/music/MainActivity;->syncSettingsMini()V
++
+     .line 225
+     return-void
+ .end method
+@@ -46084,7 +46088,11 @@
+ 
+     .line 3951
+     .local v9, "playerOpen":Z
+-    if-eqz v9, :cond_d
++    if-nez v9, :settings_or_player_hidden
++    invoke-direct {v1}, Lir/nava/music/MainActivity;->isSettingsVisible()Z
++    move-result v12
++    if-eqz v12, :cond_d
++    :settings_or_player_hidden
+ 
+     .line 3952
+     iget-object v12, v1, Lir/nava/music/MainActivity;->miniWrap:Landroid/widget/FrameLayout;
+@@ -60201,6 +60209,12 @@
+     .locals 5
+     .param p1, "hidden"    # Z
+ 
++    invoke-direct {p0}, Lir/nava/music/MainActivity;->isSettingsVisible()Z
++    move-result v0
++    if-eqz v0,:normal_player_mini
++    invoke-direct {p0}, Lir/nava/music/MainActivity;->syncSettingsMini()V
++    return-void
++    :normal_player_mini
+     .line 3855
+     iget-object v0, p0, Lir/nava/music/MainActivity;->miniWrap:Landroid/widget/FrameLayout;
+ 
+@@ -75116,3 +75130,57 @@
+     .line 767
+     return-void
+ .end method
++
++
++.method private final isSettingsVisible()Z
++    .locals 1
++    iget-object v0,p0,Lir/nava/music/MainActivity;->settingsPage:Landroid/widget/FrameLayout;
++    if-eqz v0,:not_visible
++    invoke-virtual {v0},Landroid/widget/FrameLayout;->getVisibility()I
++    move-result v0
++    if-nez v0,:not_visible
++    const/4 v0,0x1
++    return v0
++    :not_visible
++    const/4 v0,0x0
++    return v0
++.end method
++
++.method private final syncSettingsMini()V
++    .locals 3
++    iget-object v0,p0,Lir/nava/music/MainActivity;->miniWrap:Landroid/widget/FrameLayout;
++    if-eqz v0,:done
++    invoke-direct {p0},Lir/nava/music/MainActivity;->isSettingsVisible()Z
++    move-result v1
++    if-eqz v1,:restore
++    const/4 v1,0x1
++    iput-boolean v1,p0,Lir/nava/music/MainActivity;->miniHiddenForSettings:Z
++    invoke-virtual {v0},Landroid/widget/FrameLayout;->animate()Landroid/view/ViewPropertyAnimator;
++    move-result-object v1
++    invoke-virtual {v1},Landroid/view/ViewPropertyAnimator;->cancel()V
++    const/16 v1,0x8
++    invoke-virtual {v0,v1},Landroid/widget/FrameLayout;->setVisibility(I)V
++    return-void
++    :restore
++    iget-boolean v1,p0,Lir/nava/music/MainActivity;->miniHiddenForSettings:Z
++    if-eqz v1,:done
++    const/4 v1,0x0
++    iput-boolean v1,p0,Lir/nava/music/MainActivity;->miniHiddenForSettings:Z
++    sget-object v2,Lir/nava/music/PlayerService;->Companion:Lir/nava/music/PlayerService$Companion;
++    invoke-virtual {v2},Lir/nava/music/PlayerService$Companion;->getCurrent()Lir/nava/music/Track;
++    move-result-object v2
++    if-eqz v2,:done
++    iget-object v2,p0,Lir/nava/music/MainActivity;->nowPlaying:Landroid/widget/LinearLayout;
++    if-eqz v2,:show
++    invoke-virtual {v2},Landroid/widget/LinearLayout;->getVisibility()I
++    move-result v2
++    if-nez v2,:show
++    iget-boolean v2,p0,Lir/nava/music/MainActivity;->artistAbovePlayer:Z
++    if-nez v2,:show
++    iget-boolean v2,p0,Lir/nava/music/MainActivity;->playerClosing:Z
++    if-eqz v2,:done
++    :show
++    invoke-direct {p0,v1},Lir/nava/music/MainActivity;->setMiniHiddenForPlayer(Z)V
++    :done
++    return-void
++.end method
