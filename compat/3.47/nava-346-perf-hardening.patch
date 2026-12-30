@@ -1,0 +1,177 @@
+--- a/smali/ir/nava/music/MainActivity.smali
++++ b/smali/ir/nava/music/MainActivity.smali
+@@ -896,6 +896,12 @@
+ 
+ .field private profileRefreshPending:Z
+ 
++.field private profileCacheTracks:Ljava/util/List;
++
++.field private profileCacheRevision:I
++
++.field private profileRefreshRevision:I
++
+ .field private facetTracks:Ljava/util/List;
+ 
+ .field private facetFilter:Ljava/lang/String;
+@@ -1881,10 +1887,10 @@
+     return-object p0
+ .end method
+ 
+-.method public static synthetic $r8$lambda$klJu5eWesWZ_cLzt2lXzLfhwTqk(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;)V
++.method public static synthetic $r8$lambda$klJu5eWesWZ_cLzt2lXzLfhwTqk(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;I)V
+     .locals 0
+ 
+-    invoke-static {p0, p1}, Lir/nava/music/MainActivity;->paintNpBackground$lambda$545$lambda$544$lambda$543(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;)V
++    invoke-static {p0, p1, p2}, Lir/nava/music/MainActivity;->paintNpBackground$lambda$545$lambda$544$lambda$543(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;I)V
+ 
+     return-void
+ .end method
+@@ -19697,6 +19703,14 @@
+ 
+     if-eqz v3, :cond_4
+ 
++    iget-object v3,p0,Lir/nava/music/MainActivity;->profileCacheTracks:Ljava/util/List;
++    iget-object v4,p0,Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
++    if-ne v3,v4,:cond_4
++    iget-object v3,p0,Lir/nava/music/MainActivity;->signals:Lir/nava/music/Signals;
++    invoke-virtual {v3},Lir/nava/music/Signals;->profileRevision()I
++    move-result v3
++    iget v4,p0,Lir/nava/music/MainActivity;->profileCacheRevision:I
++    if-ne v3,v4,:cond_4
+     iget-wide v3, p0, Lir/nava/music/MainActivity;->profileCacheAt:J
+ 
+     sub-long v3, v1, v3
+@@ -19719,13 +19733,24 @@
+     iput-boolean v3, p0, Lir/nava/music/MainActivity;->profileRefreshPending:Z
+     iget-object v4, p0, Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
+     iget-object v5, p0, Lir/nava/music/MainActivity;->signals:Lir/nava/music/Signals;
++    invoke-virtual {v5},Lir/nava/music/Signals;->profileRevision()I
++    move-result v3
++    iput v3,p0,Lir/nava/music/MainActivity;->profileRefreshRevision:I
+     new-instance v2, Lir/nava/music/ProfileRefreshTask;
+     move-object v3,p0
+     move-object v6,v0
+     iget-object v7, p0, Lir/nava/music/MainActivity;->handler:Landroid/os/Handler;
+     invoke-direct/range {v2 .. v7}, Lir/nava/music/ProfileRefreshTask;-><init>(Lir/nava/music/MainActivity;Ljava/util/List;Lir/nava/music/Signals;Ljava/lang/String;Landroid/os/Handler;)V
+     iget-object v4, p0, Lir/nava/music/MainActivity;->io:Ljava/util/concurrent/ExecutorService;
++    :try_start_perf
+     invoke-interface {v4,v2}, Ljava/util/concurrent/ExecutorService;->execute(Ljava/lang/Runnable;)V
++    :try_end_perf
++    .catch Ljava/util/concurrent/RejectedExecutionException; {:try_start_perf .. :try_end_perf} :perf_rejected
++    goto :perf_cached
++    :perf_rejected
++    move-exception v4
++    const/4 v3,0x0
++    iput-boolean v3,p0,Lir/nava/music/MainActivity;->profileRefreshPending:Z
+     :perf_cached
+     iget-object v3, p0, Lir/nava/music/MainActivity;->profileCache:Lir/nava/music/Profile;
+     return-object v3
+@@ -39721,7 +39746,7 @@
+ 
+     new-instance v1, Lir/nava/music/MainActivity$$ExternalSyntheticLambda47;
+ 
+-    invoke-direct {v1, p0, p2}, Lir/nava/music/MainActivity$$ExternalSyntheticLambda47;-><init>(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;)V
++    invoke-direct {v1, p0, p2, p3}, Lir/nava/music/MainActivity$$ExternalSyntheticLambda47;-><init>(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;I)V
+ 
+     invoke-virtual {v0, v1}, Landroid/view/ViewPropertyAnimator;->withEndAction(Ljava/lang/Runnable;)Landroid/view/ViewPropertyAnimator;
+ 
+@@ -39795,10 +39820,14 @@
+     return-void
+ .end method
+ 
+-.method private static final paintNpBackground$lambda$545$lambda$544$lambda$543(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;)V
++.method private static final paintNpBackground$lambda$545$lambda$544$lambda$543(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;I)V
+     .locals 4
+     .param p0, "this$0"    # Lir/nava/music/MainActivity;
+     .param p1, "$blurred"    # Landroid/graphics/Bitmap;
++    iget v0,p0,Lir/nava/music/MainActivity;->npBgGeneration:I
++    if-eq v0,p2,:perf_end_current
++    return-void
++    :perf_end_current
+ 
+     const-string v0, "this$0"
+ 
+@@ -74755,7 +74784,14 @@
+     if-nez v0,:done
+     iget-object v0,p0,Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
+     if-ne v0,p3,:retry
++    iget-object v0,p0,Lir/nava/music/MainActivity;->signals:Lir/nava/music/Signals;
++    invoke-virtual {v0},Lir/nava/music/Signals;->profileRevision()I
++    move-result v0
++    iget v1,p0,Lir/nava/music/MainActivity;->profileRefreshRevision:I
++    if-ne v0,v1,:retry
+     if-eqz p1,:done
++    iput v0,p0,Lir/nava/music/MainActivity;->profileCacheRevision:I
++    iput-object p3,p0,Lir/nava/music/MainActivity;->profileCacheTracks:Ljava/util/List;
+     iput-object p1,p0,Lir/nava/music/MainActivity;->profileCache:Lir/nava/music/Profile;
+     iput-object p2,p0,Lir/nava/music/MainActivity;->profileCacheKey:Ljava/lang/String;
+     invoke-static {},Ljava/lang/System;->currentTimeMillis()J
+--- a/smali/ir/nava/music/Signals.smali
++++ b/smali/ir/nava/music/Signals.smali
+@@ -84,6 +84,8 @@
+ # instance fields
+ .field private final data:Lorg/json/JSONObject;
+ 
++.field private volatile profileRevision:I
++
+ .field private final prefs:Landroid/content/SharedPreferences;
+ 
+ 
+@@ -647,6 +649,9 @@
+ 
+     invoke-interface {v0}, Landroid/content/SharedPreferences$Editor;->apply()V
+ 
++    iget v0,p0,Lir/nava/music/Signals;->profileRevision:I
++    add-int/lit8 v0,v0,0x1
++    iput v0,p0,Lir/nava/music/Signals;->profileRevision:I
+     return-void
+ .end method
+ 
+@@ -4038,3 +4043,9 @@
+         :pswitch_1
+     .end packed-switch
+ .end method
++
++.method public final profileRevision()I
++    .locals 1
++    iget v0,p0,Lir/nava/music/Signals;->profileRevision:I
++    return v0
++.end method
+--- a/smali/ir/nava/music/MainActivity$$ExternalSyntheticLambda47.smali
++++ b/smali/ir/nava/music/MainActivity$$ExternalSyntheticLambda47.smali
+@@ -12,8 +12,10 @@
+ .field public final synthetic f$1:Landroid/graphics/Bitmap;
+ 
+ 
++.field public final synthetic f$2:I
++
+ # direct methods
+-.method public synthetic constructor <init>(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;)V
++.method public synthetic constructor <init>(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;I)V
+     .locals 0
+ 
+     invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+@@ -22,19 +24,21 @@
+ 
+     iput-object p2, p0, Lir/nava/music/MainActivity$$ExternalSyntheticLambda47;->f$1:Landroid/graphics/Bitmap;
+ 
++    iput p3,p0,Lir/nava/music/MainActivity$$ExternalSyntheticLambda47;->f$2:I
+     return-void
+ .end method
+ 
+ 
+ # virtual methods
+ .method public final run()V
+-    .locals 2
++    .locals 3
+ 
+     iget-object v0, p0, Lir/nava/music/MainActivity$$ExternalSyntheticLambda47;->f$0:Lir/nava/music/MainActivity;
+ 
+     iget-object v1, p0, Lir/nava/music/MainActivity$$ExternalSyntheticLambda47;->f$1:Landroid/graphics/Bitmap;
+ 
+-    invoke-static {v0, v1}, Lir/nava/music/MainActivity;->$r8$lambda$klJu5eWesWZ_cLzt2lXzLfhwTqk(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;)V
++    iget v2,p0,Lir/nava/music/MainActivity$$ExternalSyntheticLambda47;->f$2:I
++    invoke-static {v0,v1,v2}, Lir/nava/music/MainActivity;->$r8$lambda$klJu5eWesWZ_cLzt2lXzLfhwTqk(Lir/nava/music/MainActivity;Landroid/graphics/Bitmap;I)V
+ 
+     return-void
+ .end method
