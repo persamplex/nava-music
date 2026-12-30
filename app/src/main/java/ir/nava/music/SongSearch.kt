@@ -173,7 +173,6 @@ internal object SongSearch {
             activeLookup.set(false)
             activity.runOnUiThread {
                 if (!loading.isShowing || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                loading.dismiss()
                 val songs = result.songs
                 val outcome = when(result.outcome) {
                     Outcome.MISS -> "no_match"
@@ -187,28 +186,35 @@ internal object SongSearch {
                     .put("durationMs", System.currentTimeMillis() - searchStarted))
                 Telemetry.flush()
                 when {
-                    songs.isEmpty() -> Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+                    songs.isEmpty() -> {
+                        loading.dismiss()
+                        Toast.makeText(activity, result.message, Toast.LENGTH_LONG).show()
+                    }
                     songs.size == 1 -> {
                         Telemetry.log("download_select", JSONObject().put("options", 1).put("index", 0).put("auto", true))
-                        download(activity, songs.first())
+                        download(activity, songs.first(),loading)
                     }
-                    else -> AlertDialog.Builder(activity)
+                    else -> {
+                        loading.dismiss()
+                        AlertDialog.Builder(activity)
                         .setTitle("دانلود ${track.title} • ${track.artist}")
                         .setItems(songs.map { it.filename }.toTypedArray()) { _, index ->
                             Telemetry.log("download_select", JSONObject()
                                 .put("options", songs.size).put("index", index).put("auto", false))
-                            download(activity, songs[index])
+                            download(activity, songs[index],NavaLoadingDialog(activity).show())
                         }
                         .setNegativeButton("لغو") { _, _ ->
                             Telemetry.log("download_select", JSONObject()
                                 .put("options", songs.size).put("index", -1).put("auto", false))
                         }.show()
+                    }
                 }
             }
         }
     }
 
-    private fun download(activity: Activity, song: Song): Boolean {
+    private fun download(activity: Activity, song: Song, loading: NavaLoadingDialog): Boolean {
+        loading.confirming()
         val uri = Uri.parse(song.link)
         // Android 8–9 require storage permission for public downloads.
         if (Build.VERSION.SDK_INT >= 29) {
@@ -231,11 +237,15 @@ internal object SongSearch {
                     else manager.enqueue(request.setDescription(ManagedTransferAccounting.marker(transferId)))
                 }) { result ->
                     activity.runOnUiThread {
-                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        if (activity.isFinishing || activity.isDestroyed) {
+                            loading.dismiss()
+                            return@runOnUiThread
+                        }
+                        if (result != StartTransfer.QUEUED) loading.dismiss()
                         when (result) {
                             StartTransfer.QUEUED -> {
                                 Telemetry.log("download_start", JSONObject().put("method", "manager").put("ok", true))
-                                Toast.makeText(activity, "در صف دانلود قرار گرفت • Download/Nava", Toast.LENGTH_LONG).show()
+                                loading.confirmed()
                             }
                             StartTransfer.INSUFFICIENT ->
                                 Toast.makeText(activity, "سکه کافی برای دانلود نداری", Toast.LENGTH_LONG).show()
@@ -251,6 +261,7 @@ internal object SongSearch {
                 }
                 return true
             } catch (e: Exception) {
+                loading.dismiss()
                 Telemetry.log("download_start", JSONObject().put("method", "manager").put("ok", false)
                     .put("errorCategory", if (e is IllegalArgumentException) "bad_file_type" else "enqueue_failed"))
                 Toast.makeText(activity, "شروع دانلود ممکن نشد؛ دوباره تلاش کن", Toast.LENGTH_LONG).show()
@@ -259,6 +270,7 @@ internal object SongSearch {
         }
         // External browser transfers cannot prove a successful OS-managed
         // outcome. Fail closed rather than bypassing the reservation gate.
+        loading.dismiss()
         Toast.makeText(activity, "دانلود قابل پیگیری در این نسخهٔ اندروید در دسترس نیست", Toast.LENGTH_LONG).show()
         return false
     }
