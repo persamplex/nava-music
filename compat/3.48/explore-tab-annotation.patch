@@ -1,0 +1,12 @@
+--- a/smali/ir/nava/music/MainActivity.smali
++++ b/smali/ir/nava/music/MainActivity.smali
+@@ -40259,6 +40259,9 @@
+         value = {
+             "(",
+             "Lir/nava/music/Profile;",
++            "Ljava/util/List<",
++            "Lir/nava/music/Track;",
++            ">;",
+             ")",
+             "Ljava/util/List<",
+             "Lir/nava/music/MainActivity$Phase;",
