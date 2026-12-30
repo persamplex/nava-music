@@ -1,0 +1,116 @@
+--- a/smali/ir/nava/music/MainActivity.smali
++++ b/smali/ir/nava/music/MainActivity.smali
+@@ -896,6 +896,12 @@
+ 
+ .field private profileRefreshPending:Z
+ 
++.field private facetTracks:Ljava/util/List;
++
++.field private facetFilter:Ljava/lang/String;
++
++.field private facetCache:Ljava/util/List;
++
+ .field private profileCacheAt:J
+ 
+ .field private profileCacheKey:Ljava/lang/String;
+@@ -33892,6 +33898,22 @@
+     const/4 v0,0x0
+     goto :goto_0
+     :perf_list_placeholder
++    iget-object v0,p0,Lir/nava/music/MainActivity;->missing:Ljava/util/Set;
++    invoke-interface {v0,v7},Ljava/util/Set;->contains(Ljava/lang/Object;)Z
++    move-result v0
++    if-nez v0,:perf_missing
++    sget-object v0,Lir/nava/music/Cover;->INSTANCE:Lir/nava/music/Cover;
++    invoke-virtual {p1},Lir/nava/music/Track;->getKey()Ljava/lang/String;
++    move-result-object v1
++    invoke-virtual {v0,v1},Lir/nava/music/Cover;->paletteFor(Ljava/lang/String;)[I
++    move-result-object v0
++    const/4 v1,0x0
++    aget v1,v0,v1
++    new-instance v0,Landroid/graphics/drawable/ColorDrawable;
++    invoke-direct {v0,v1},Landroid/graphics/drawable/ColorDrawable;-><init>(I)V
++    invoke-virtual {p2,v0},Landroid/widget/ImageView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V
++    goto :perf_after_art
++    :perf_missing
+     sget-object v0, Lir/nava/music/Cover;->INSTANCE:Lir/nava/music/Cover;
+ 
+     invoke-virtual {p1}, Lir/nava/music/Track;->getTitle()Ljava/lang/String;
+@@ -33916,6 +33938,7 @@
+     :goto_0
+     invoke-virtual {p2, v0}, Landroid/widget/ImageView;->setImageBitmap(Landroid/graphics/Bitmap;)V
+ 
++    :perf_after_art
+     .line 4070
+     iget-object v0, p0, Lir/nava/music/MainActivity;->missing:Ljava/util/Set;
+ 
+@@ -37203,6 +37226,7 @@
+ 
+     .line 3878
+     invoke-direct/range {p0 .. p0}, Lir/nava/music/MainActivity;->refreshPlayerUi()V
++    invoke-direct/range {p0 .. p0}, Lir/nava/music/MainActivity;->settleBackgroundOnOpen()V
+ 
+     .line 3879
+     const/4 v12, 0x3
+@@ -56840,7 +56864,16 @@
+     iget v4, v0, Lir/nava/music/MainActivity;->tab:I
+ 
+     if-nez v4, :cond_9
+-
++    iget-object v4,v0,Lir/nava/music/MainActivity;->facetTracks:Ljava/util/List;
++    if-ne v4,v1,:perf_facets
++    iget-object v4,v0,Lir/nava/music/MainActivity;->facetFilter:Ljava/lang/String;
++    iget-object v5,v0,Lir/nava/music/MainActivity;->filter:Ljava/lang/String;
++    invoke-static {v4,v5},Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z
++    move-result v4
++    if-eqz v4,:perf_facets
++    iget-object v4,v0,Lir/nava/music/MainActivity;->facetCache:Ljava/util/List;
++    if-nez v4,:goto_6
++    :perf_facets
+     sget-object v4, Lir/nava/music/LibraryFilters;->INSTANCE:Lir/nava/music/LibraryFilters;
+ 
+     move-object v5, v1
+@@ -56930,7 +56963,9 @@
+     invoke-virtual {v4, v7, v5}, Lir/nava/music/LibraryFilters;->choices(Ljava/lang/Iterable;Ljava/lang/String;)Ljava/util/List;
+ 
+     move-result-object v4
+-
++    iput-object v1,v0,Lir/nava/music/MainActivity;->facetTracks:Ljava/util/List;
++    iput-object v5,v0,Lir/nava/music/MainActivity;->facetFilter:Ljava/lang/String;
++    iput-object v4,v0,Lir/nava/music/MainActivity;->facetCache:Ljava/util/List;
+     goto :goto_6
+ 
+     :cond_9
+@@ -74734,3 +74769,32 @@
+     :done
+     return-void
+ .end method
++
++.method private final settleBackgroundOnOpen()V
++    .locals 5
++    iget-object v0,p0,Lir/nava/music/MainActivity;->npBgNext:Landroid/widget/ImageView;
++    invoke-virtual {v0},Landroid/widget/ImageView;->animate()Landroid/view/ViewPropertyAnimator;
++    move-result-object v1
++    invoke-virtual {v1},Landroid/view/ViewPropertyAnimator;->cancel()V
++    invoke-virtual {v0},Landroid/widget/ImageView;->getDrawable()Landroid/graphics/drawable/Drawable;
++    move-result-object v1
++    if-eqz v1,:clear
++    sget-object v2,Lir/nava/music/PlayerService;->Companion:Lir/nava/music/PlayerService$Companion;
++    invoke-virtual {v2},Lir/nava/music/PlayerService$Companion;->getCurrent()Lir/nava/music/Track;
++    move-result-object v2
++    if-eqz v2,:clear
++    invoke-virtual {v2},Lir/nava/music/Track;->getKey()Ljava/lang/String;
++    move-result-object v2
++    iget-object v3,p0,Lir/nava/music/MainActivity;->npBgKey:Ljava/lang/String;
++    invoke-static {v2,v3},Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z
++    move-result v2
++    if-eqz v2,:clear
++    iget-object v2,p0,Lir/nava/music/MainActivity;->npBg:Landroid/widget/ImageView;
++    invoke-virtual {v2,v1},Landroid/widget/ImageView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V
++    :clear
++    const/4 v1,0x0
++    invoke-virtual {v0,v1},Landroid/widget/ImageView;->setImageDrawable(Landroid/graphics/drawable/Drawable;)V
++    const/4 v1,0x0
++    invoke-virtual {v0,v1},Landroid/widget/ImageView;->setAlpha(F)V
++    return-void
++.end method
