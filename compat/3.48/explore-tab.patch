@@ -1,0 +1,2569 @@
+--- a/smali/ir/nava/music/MainActivity.smali
++++ b/smali/ir/nava/music/MainActivity.smali
+@@ -872,6 +872,14 @@
+ 
+ .field private phaseLogSig:Ljava/lang/String;
+ 
++.field private headerPending:Lir/nava/music/ExploreHeaderTask;
++
++.field private headerReady:Lir/nava/music/ExploreHeaderTask;
++
++.field private headerApplied:Lir/nava/music/ExploreHeaderTask;
++
++.field private headerLikesRevision:I
++
+ .field private phaseTerms:Ljava/util/List;
+     .annotation system Ldalvik/annotation/Signature;
+         value = {
+@@ -40244,9 +40252,9 @@
+     return-void
+ .end method
+ 
+-.method private final phases(Lir/nava/music/Profile;)Ljava/util/List;
++.method public final computeExplorePhases(Lir/nava/music/Profile;Ljava/util/List;)Ljava/util/List;
+     .locals 41
+-    .param p1, "profile"    # Lir/nava/music/Profile;
++
+     .annotation system Ldalvik/annotation/Signature;
+         value = {
+             "(",
+@@ -40261,15 +40269,14 @@
+     .line 1192
+     move-object/from16 v0, p0
+ 
+-    iget-object v1, v0, Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
++    move-object/from16 v1,p2
+ 
+     check-cast v1, Ljava/lang/Iterable;
+ 
+-    .local v1, "$this$count$iv":Ljava/lang/Iterable;
+     const/4 v2, 0x0
+ 
+     .line 4242
+-    .local v2, "$i$f$count":I
++
+     instance-of v3, v1, Ljava/util/Collection;
+ 
+     const-string v8, "\u0646\u0627\u0645\u0634\u062e\u0635"
+@@ -40299,7 +40306,7 @@
+     const/4 v3, 0x0
+ 
+     .line 4244
+-    .local v3, "count$iv":I
++
+     invoke-interface {v1}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v4
+@@ -40316,16 +40323,14 @@
+ 
+     move-result-object v5
+ 
+-    .local v5, "element$iv":Ljava/lang/Object;
+     move-object v6, v5
+ 
+     check-cast v6, Lir/nava/music/Track;
+ 
+-    .local v6, "it":Lir/nava/music/Track;
+     const/4 v7, 0x0
+ 
+     .line 1192
+-    .local v7, "$i$a$-count-MainActivity$phases$known$1":I
++
+     invoke-virtual {v6}, Lir/nava/music/Track;->getTags()Lir/nava/music/Tags;
+ 
+     move-result-object v11
+@@ -40339,8 +40344,8 @@
+     move-result v11
+ 
+     .line 4244
+-    .end local v6    # "it":Lir/nava/music/Track;
+-    .end local v7    # "$i$a$-count-MainActivity$phases$known$1":I
++
++
+     xor-int/lit8 v6, v11, 0x1
+ 
+     if-eqz v6, :cond_1
+@@ -40354,28 +40359,27 @@
+     goto :goto_0
+ 
+     .line 4245
+-    .end local v5    # "element$iv":Ljava/lang/Object;
++
+     :cond_2
+     nop
+ 
+     .line 1192
+-    .end local v1    # "$this$count$iv":Ljava/lang/Iterable;
+-    .end local v2    # "$i$f$count":I
+-    .end local v3    # "count$iv":I
++
++
++
+     :goto_1
+     move v11, v3
+ 
+     .line 1193
+-    .local v11, "known":I
+-    iget-object v1, v0, Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
++
++    move-object/from16 v1,p2
+ 
+     check-cast v1, Ljava/lang/Iterable;
+ 
+-    .restart local v1    # "$this$count$iv":Ljava/lang/Iterable;
+     const/4 v2, 0x0
+ 
+     .line 4246
+-    .restart local v2    # "$i$f$count":I
++
+     instance-of v3, v1, Ljava/util/Collection;
+ 
+     const-string v4, "signals"
+@@ -40403,7 +40407,7 @@
+     const/4 v3, 0x0
+ 
+     .line 4248
+-    .restart local v3    # "count$iv":I
++
+     invoke-interface {v1}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v7
+@@ -40420,16 +40424,14 @@
+ 
+     move-result-object v13
+ 
+-    .local v13, "element$iv":Ljava/lang/Object;
+     move-object v14, v13
+ 
+     check-cast v14, Lir/nava/music/Track;
+ 
+-    .local v14, "it":Lir/nava/music/Track;
+     const/4 v15, 0x0
+ 
+     .line 1193
+-    .local v15, "$i$a$-count-MainActivity$phases$played$1":I
++
+     iget-object v12, v0, Lir/nava/music/MainActivity;->signals:Lir/nava/music/Signals;
+ 
+     if-nez v12, :cond_5
+@@ -40455,8 +40457,8 @@
+     move v12, v9
+ 
+     .line 4248
+-    .end local v14    # "it":Lir/nava/music/Track;
+-    .end local v15    # "$i$a$-count-MainActivity$phases$played$1":I
++
++
+     :goto_3
+     if-eqz v12, :cond_4
+ 
+@@ -40469,19 +40471,19 @@
+     goto :goto_2
+ 
+     .line 4249
+-    .end local v13    # "element$iv":Ljava/lang/Object;
++
+     :cond_7
+     nop
+ 
+     .line 1193
+-    .end local v1    # "$this$count$iv":Ljava/lang/Iterable;
+-    .end local v2    # "$i$f$count":I
+-    .end local v3    # "count$iv":I
++
++
++
+     :goto_4
+     move v12, v3
+ 
+     .line 1194
+-    .local v12, "played":I
++
+     const/16 v13, 0x8
+ 
+     if-eqz p1, :cond_9
+@@ -40530,11 +40532,11 @@
+     move v14, v1
+ 
+     .line 1220
+-    .local v14, "personalized":Z
++
+     const/4 v15, 0x0
+ 
+     .line 1221
+-    .local v15, "boxes":Ljava/util/List;
++
+     const/16 v7, 0xa
+ 
+     if-nez v14, :cond_a
+@@ -40730,20 +40732,19 @@
+ 
+     move/from16 v40, v12
+ 
+-    .end local v15    # "boxes":Ljava/util/List;
+-    .local v1, "boxes":Ljava/util/List;
++
+     goto/16 :goto_17
+ 
+     .line 1234
+-    .end local v1    # "boxes":Ljava/util/List;
+-    .restart local v15    # "boxes":Ljava/util/List;
++
++
+     :cond_a
+     invoke-static/range {p1 .. p1}, Lkotlin/jvm/internal/Intrinsics;->checkNotNull(Ljava/lang/Object;)V
+ 
+     move-object/from16 v17, p1
+ 
+     .line 1235
+-    .local v17, "prof":Lir/nava/music/Profile;
++
+     invoke-virtual/range {v17 .. v17}, Lir/nava/music/Profile;->getGenres()Ljava/util/List;
+ 
+     move-result-object v1
+@@ -40762,7 +40763,6 @@
+ 
+     check-cast v3, Ljava/lang/String;
+ 
+-    .local v3, "g1":Ljava/lang/String;
+     invoke-virtual/range {v17 .. v17}, Lir/nava/music/Profile;->getGenres()Ljava/util/List;
+ 
+     move-result-object v1
+@@ -40790,7 +40790,7 @@
+     move-object v2, v1
+ 
+     .line 1236
+-    .local v2, "g2":Ljava/lang/String;
++
+     invoke-virtual/range {v17 .. v17}, Lir/nava/music/Profile;->getMoods()Ljava/util/List;
+ 
+     move-result-object v1
+@@ -40817,7 +40817,7 @@
+     move-object/from16 v1, v25
+ 
+     .line 1237
+-    .local v1, "m1":Ljava/lang/String;
++
+     :cond_d
+     invoke-virtual/range {v17 .. v17}, Lir/nava/music/Profile;->getMoods()Ljava/util/List;
+ 
+@@ -40843,7 +40843,7 @@
+     move-object/from16 v13, v25
+ 
+     .line 1238
+-    .local v13, "m2":Ljava/lang/String;
++
+     :cond_f
+     invoke-virtual/range {v17 .. v17}, Lir/nava/music/Profile;->getStyles()Ljava/util/List;
+ 
+@@ -40869,7 +40869,7 @@
+     move-object/from16 v10, v25
+ 
+     .line 1239
+-    .local v10, "st1":Ljava/lang/String;
++
+     :cond_11
+     invoke-virtual/range {v17 .. v17}, Lir/nava/music/Profile;->getArtists()Ljava/util/List;
+ 
+@@ -40895,35 +40895,31 @@
+     const/4 v7, 0x0
+ 
+     .line 1240
+-    .local v7, "topArtist":Ljava/lang/String;
++
+     :goto_7
+-    iget-object v9, v0, Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
++    move-object/from16 v9,p2
+ 
+     check-cast v9, Ljava/lang/Iterable;
+ 
+-    .local v9, "$this$filter$iv":Ljava/lang/Iterable;
+     const/16 v19, 0x0
+ 
+     .line 4250
+-    .local v19, "$i$f$filter":I
++
+     new-instance v20, Ljava/util/ArrayList;
+ 
+     invoke-direct/range {v20 .. v20}, Ljava/util/ArrayList;-><init>()V
+ 
+     check-cast v20, Ljava/util/Collection;
+ 
+-    .local v20, "destination$iv$iv":Ljava/util/Collection;
+     move-object/from16 v21, v9
+ 
+-    .local v21, "$this$filterTo$iv$iv":Ljava/lang/Iterable;
+     move-object/from16 v22, v20
+ 
+-    .end local v20    # "destination$iv$iv":Ljava/util/Collection;
+-    .local v22, "destination$iv$iv":Ljava/util/Collection;
++
+     const/16 v20, 0x0
+ 
+     .line 4251
+-    .local v20, "$i$f$filterTo":I
++
+     invoke-interface/range {v21 .. v21}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v23
+@@ -40939,20 +40935,17 @@
+ 
+     move-result-object v5
+ 
+-    .local v5, "element$iv$iv":Ljava/lang/Object;
+     move-object v6, v5
+ 
+     check-cast v6, Lir/nava/music/Track;
+ 
+-    .restart local v6    # "it":Lir/nava/music/Track;
+     const/16 v24, 0x0
+ 
+     .line 1240
+-    .local v24, "$i$a$-filter-MainActivity$phases$recentArtists$1":I
++
+     move-object/from16 v31, v2
+ 
+-    .end local v2    # "g2":Ljava/lang/String;
+-    .local v31, "g2":Ljava/lang/String;
++
+     iget-object v2, v0, Lir/nava/music/MainActivity;->signals:Lir/nava/music/Signals;
+ 
+     if-nez v2, :cond_13
+@@ -40980,26 +40973,23 @@
+     const/4 v2, 0x0
+ 
+     .line 4251
+-    .end local v6    # "it":Lir/nava/music/Track;
+-    .end local v24    # "$i$a$-filter-MainActivity$phases$recentArtists$1":I
++
++
+     :goto_9
+     if-eqz v2, :cond_15
+ 
+     move-object/from16 v2, v22
+ 
+-    .end local v22    # "destination$iv$iv":Ljava/util/Collection;
+-    .local v2, "destination$iv$iv":Ljava/util/Collection;
++
+     invoke-interface {v2, v5}, Ljava/util/Collection;->add(Ljava/lang/Object;)Z
+ 
+     goto :goto_a
+ 
+-    .end local v2    # "destination$iv$iv":Ljava/util/Collection;
+-    .restart local v22    # "destination$iv$iv":Ljava/util/Collection;
++
+     :cond_15
+     move-object/from16 v2, v22
+ 
+-    .end local v22    # "destination$iv$iv":Ljava/util/Collection;
+-    .restart local v2    # "destination$iv$iv":Ljava/util/Collection;
++
+     :goto_a
+     move-wide/from16 v5, v29
+ 
+@@ -41008,37 +40998,34 @@
+     goto :goto_8
+ 
+     .line 4252
+-    .end local v5    # "element$iv$iv":Ljava/lang/Object;
+-    .end local v31    # "g2":Ljava/lang/String;
+-    .local v2, "g2":Ljava/lang/String;
+-    .restart local v22    # "destination$iv$iv":Ljava/util/Collection;
++
++
++
++
+     :cond_16
+     move-object/from16 v31, v2
+ 
+     move-object/from16 v2, v22
+ 
+-    .end local v2    # "g2":Ljava/lang/String;
+-    .end local v20    # "$i$f$filterTo":I
+-    .end local v21    # "$this$filterTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v22    # "destination$iv$iv":Ljava/util/Collection;
+-    .restart local v31    # "g2":Ljava/lang/String;
++
++
++
++
+     check-cast v2, Ljava/util/List;
+ 
+     .line 4250
+     nop
+ 
+-    .end local v9    # "$this$filter$iv":Ljava/lang/Iterable;
+-    .end local v19    # "$i$f$filter":I
++
+     check-cast v2, Ljava/lang/Iterable;
+ 
+     .line 1241
+     nop
+ 
+-    .local v2, "$this$sortedByDescending$iv":Ljava/lang/Iterable;
+     const/4 v4, 0x0
+ 
+     .line 4253
+-    .local v4, "$i$f$sortedByDescending":I
++
+     new-instance v5, Lir/nava/music/MainActivity$phases$$inlined$sortedByDescending$1;
+ 
+     invoke-direct {v5, v0}, Lir/nava/music/MainActivity$phases$$inlined$sortedByDescending$1;-><init>(Lir/nava/music/MainActivity;)V
+@@ -41049,18 +41036,16 @@
+ 
+     move-result-object v2
+ 
+-    .end local v2    # "$this$sortedByDescending$iv":Ljava/lang/Iterable;
+-    .end local v4    # "$i$f$sortedByDescending":I
++
+     check-cast v2, Ljava/lang/Iterable;
+ 
+     .line 1242
+     nop
+ 
+-    .local v2, "$this$map$iv":Ljava/lang/Iterable;
+     const/4 v4, 0x0
+ 
+     .line 4254
+-    .local v4, "$i$f$map":I
++
+     new-instance v5, Ljava/util/ArrayList;
+ 
+     const/16 v9, 0xa
+@@ -41073,14 +41058,12 @@
+ 
+     check-cast v5, Ljava/util/Collection;
+ 
+-    .local v5, "destination$iv$iv":Ljava/util/Collection;
+     move-object v6, v2
+ 
+-    .local v6, "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+     const/16 v18, 0x0
+ 
+     .line 4255
+-    .local v18, "$i$f$mapTo":I
++
+     invoke-interface {v6}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v19
+@@ -41097,23 +41080,22 @@
+     move-result-object v20
+ 
+     .line 4256
+-    .local v20, "item$iv$iv":Ljava/lang/Object;
++
+     move-object/from16 v21, v20
+ 
+     check-cast v21, Lir/nava/music/Track;
+ 
+-    .local v21, "it":Lir/nava/music/Track;
+     const/16 v22, 0x0
+ 
+     .line 1242
+-    .local v22, "$i$a$-map-MainActivity$phases$recentArtists$3":I
++
+     invoke-virtual/range {v21 .. v21}, Lir/nava/music/Track;->getArtist()Ljava/lang/String;
+ 
+     move-result-object v9
+ 
+     .line 4256
+-    .end local v21    # "it":Lir/nava/music/Track;
+-    .end local v22    # "$i$a$-map-MainActivity$phases$recentArtists$3":I
++
++
+     invoke-interface {v5, v9}, Ljava/util/Collection;->add(Ljava/lang/Object;)Z
+ 
+     const/16 v9, 0xa
+@@ -41121,44 +41103,39 @@
+     goto :goto_b
+ 
+     .line 4257
+-    .end local v20    # "item$iv$iv":Ljava/lang/Object;
++
+     :cond_17
+     nop
+ 
+-    .end local v5    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v6    # "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v18    # "$i$f$mapTo":I
++
++
+     check-cast v5, Ljava/util/List;
+ 
+     .line 4254
+     nop
+ 
+-    .end local v2    # "$this$map$iv":Ljava/lang/Iterable;
+-    .end local v4    # "$i$f$map":I
++
+     check-cast v5, Ljava/lang/Iterable;
+ 
+     .line 1242
+     move-object v2, v5
+ 
+-    .local v2, "$this$filter$iv":Ljava/lang/Iterable;
+     const/4 v4, 0x0
+ 
+     .line 4258
+-    .local v4, "$i$f$filter":I
++
+     new-instance v5, Ljava/util/ArrayList;
+ 
+     invoke-direct {v5}, Ljava/util/ArrayList;-><init>()V
+ 
+     check-cast v5, Ljava/util/Collection;
+ 
+-    .restart local v5    # "destination$iv$iv":Ljava/util/Collection;
+     move-object v6, v2
+ 
+-    .local v6, "$this$filterTo$iv$iv":Ljava/lang/Iterable;
+     const/4 v9, 0x0
+ 
+     .line 4259
+-    .local v9, "$i$f$filterTo":I
++
+     invoke-interface {v6}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v18
+@@ -41172,26 +41149,23 @@
+ 
+     move-object/from16 v19, v2
+ 
+-    .end local v2    # "$this$filter$iv":Ljava/lang/Iterable;
+-    .local v19, "$this$filter$iv":Ljava/lang/Iterable;
++
+     invoke-interface/range {v18 .. v18}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+ 
+     move-result-object v2
+ 
+     move/from16 v20, v4
+ 
+-    .end local v4    # "$i$f$filter":I
+-    .local v2, "element$iv$iv":Ljava/lang/Object;
+-    .local v20, "$i$f$filter":I
++
++
+     move-object v4, v2
+ 
+     check-cast v4, Ljava/lang/String;
+ 
+-    .local v4, "it":Ljava/lang/String;
+     const/16 v21, 0x0
+ 
+     .line 1242
+-    .local v21, "$i$a$-filter-MainActivity$phases$recentArtists$4":I
++
+     invoke-static {v4, v8}, Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z
+ 
+     move-result v22
+@@ -41199,8 +41173,8 @@
+     const/4 v4, 0x1
+ 
+     .line 4259
+-    .end local v4    # "it":Ljava/lang/String;
+-    .end local v21    # "$i$a$-filter-MainActivity$phases$recentArtists$4":I
++
++
+     xor-int/lit8 v21, v22, 0x1
+ 
+     if-eqz v21, :cond_18
+@@ -41215,22 +41189,21 @@
+     goto :goto_c
+ 
+     .line 4260
+-    .end local v19    # "$this$filter$iv":Ljava/lang/Iterable;
+-    .end local v20    # "$i$f$filter":I
+-    .local v2, "$this$filter$iv":Ljava/lang/Iterable;
+-    .local v4, "$i$f$filter":I
++
++
++
++
+     :cond_19
+     move-object/from16 v19, v2
+ 
+     move/from16 v20, v4
+ 
+-    .end local v2    # "$this$filter$iv":Ljava/lang/Iterable;
+-    .end local v4    # "$i$f$filter":I
+-    .end local v5    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v6    # "$this$filterTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v9    # "$i$f$filterTo":I
+-    .restart local v19    # "$this$filter$iv":Ljava/lang/Iterable;
+-    .restart local v20    # "$i$f$filter":I
++
++
++
++
++
++
+     move-object v2, v5
+ 
+     check-cast v2, Ljava/util/List;
+@@ -41238,30 +41211,28 @@
+     .line 4258
+     nop
+ 
+-    .end local v19    # "$this$filter$iv":Ljava/lang/Iterable;
+-    .end local v20    # "$i$f$filter":I
++
+     check-cast v2, Ljava/lang/Iterable;
+ 
+     .line 1243
+     nop
+ 
+-    .local v2, "$this$distinctBy$iv":Ljava/lang/Iterable;
+     const/4 v4, 0x0
+ 
+     .line 4261
+-    .local v4, "$i$f$distinctBy":I
++
+     new-instance v5, Ljava/util/HashSet;
+ 
+     invoke-direct {v5}, Ljava/util/HashSet;-><init>()V
+ 
+     .line 4262
+-    .local v5, "set$iv":Ljava/util/HashSet;
++
+     new-instance v6, Ljava/util/ArrayList;
+ 
+     invoke-direct {v6}, Ljava/util/ArrayList;-><init>()V
+ 
+     .line 4263
+-    .local v6, "list$iv":Ljava/util/ArrayList;
++
+     invoke-interface {v2}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v9
+@@ -41275,31 +41246,27 @@
+ 
+     move-object/from16 v18, v2
+ 
+-    .end local v2    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .local v18, "$this$distinctBy$iv":Ljava/lang/Iterable;
++
+     invoke-interface {v9}, Ljava/util/Iterator;->next()Ljava/lang/Object;
+ 
+     move-result-object v2
+ 
+     .line 4264
+-    .local v2, "e$iv":Ljava/lang/Object;
++
+     move/from16 v19, v4
+ 
+-    .end local v4    # "$i$f$distinctBy":I
+-    .local v19, "$i$f$distinctBy":I
++
+     move-object v4, v2
+ 
+     check-cast v4, Ljava/lang/String;
+ 
+-    .local v4, "it":Ljava/lang/String;
+     const/16 v20, 0x0
+ 
+     .line 1243
+-    .local v20, "$i$a$-distinctBy-MainActivity$phases$recentArtists$5":I
++
+     move-object/from16 v21, v7
+ 
+-    .end local v7    # "topArtist":Ljava/lang/String;
+-    .local v21, "topArtist":Ljava/lang/String;
++
+     sget-object v7, Lir/nava/music/ArtistNames;->INSTANCE:Lir/nava/music/ArtistNames;
+ 
+     invoke-virtual {v7, v4}, Lir/nava/music/ArtistNames;->primary(Ljava/lang/String;)Ljava/lang/String;
+@@ -41307,12 +41274,12 @@
+     move-result-object v4
+ 
+     .line 4264
+-    .end local v4    # "it":Ljava/lang/String;
+-    .end local v20    # "$i$a$-distinctBy-MainActivity$phases$recentArtists$5":I
++
++
+     nop
+ 
+     .line 4265
+-    .local v4, "key$iv":Ljava/lang/Object;
++
+     invoke-virtual {v5, v4}, Ljava/util/HashSet;->add(Ljava/lang/Object;)Z
+ 
+     move-result v7
+@@ -41341,12 +41308,12 @@
+     goto :goto_d
+ 
+     .line 4268
+-    .end local v18    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .end local v19    # "$i$f$distinctBy":I
+-    .end local v21    # "topArtist":Ljava/lang/String;
+-    .local v2, "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .local v4, "$i$f$distinctBy":I
+-    .restart local v7    # "topArtist":Ljava/lang/String;
++
++
++
++
++
++
+     :cond_1b
+     move-object/from16 v18, v2
+ 
+@@ -41354,20 +41321,18 @@
+ 
+     move-object/from16 v21, v7
+ 
+-    .end local v2    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .end local v4    # "$i$f$distinctBy":I
+-    .end local v7    # "topArtist":Ljava/lang/String;
+-    .restart local v18    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .restart local v19    # "$i$f$distinctBy":I
+-    .restart local v21    # "topArtist":Ljava/lang/String;
++
++
++
++
++
+     move-object v2, v6
+ 
+     check-cast v2, Ljava/util/List;
+ 
+-    .end local v5    # "set$iv":Ljava/util/HashSet;
+-    .end local v6    # "list$iv":Ljava/util/ArrayList;
+-    .end local v18    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .end local v19    # "$i$f$distinctBy":I
++
++
++
+     check-cast v2, Ljava/lang/Iterable;
+ 
+     .line 1243
+@@ -41381,7 +41346,7 @@
+     move-object/from16 v29, v2
+ 
+     .line 1244
+-    .local v29, "recentArtists":Ljava/util/List;
++
+     new-instance v2, Ljava/util/ArrayList;
+ 
+     invoke-direct {v2}, Ljava/util/ArrayList;-><init>()V
+@@ -41391,7 +41356,7 @@
+     check-cast v30, Ljava/util/List;
+ 
+     .line 1245
+-    .local v30, "out":Ljava/util/List;
++
+     move-object/from16 v7, v30
+ 
+     check-cast v7, Ljava/util/Collection;
+@@ -41547,23 +41512,20 @@
+ 
+     move-object v2, v1
+ 
+-    .end local v1    # "m1":Ljava/lang/String;
+-    .local v2, "m1":Ljava/lang/String;
++
+     move-object/from16 v1, p1
+ 
+     move-object/from16 v34, v31
+ 
+     move-object/from16 v31, v2
+ 
+-    .end local v2    # "m1":Ljava/lang/String;
+-    .local v31, "m1":Ljava/lang/String;
+-    .local v34, "g2":Ljava/lang/String;
++
++
+     move-object v2, v3
+ 
+     move-object/from16 v35, v3
+ 
+-    .end local v3    # "g1":Ljava/lang/String;
+-    .local v35, "g1":Ljava/lang/String;
++
+     move-object/from16 v3, v31
+ 
+     move-object/from16 v36, v18
+@@ -41582,11 +41544,10 @@
+ 
+     move-object v12, v7
+ 
+-    .end local v12    # "played":I
+-    .end local v21    # "topArtist":Ljava/lang/String;
+-    .local v15, "topArtist":Ljava/lang/String;
+-    .local v39, "boxes":Ljava/util/List;
+-    .local v40, "played":I
++
++
++
++
+     move-object/from16 v7, v33
+ 
+     invoke-static/range {v1 .. v7}, Lir/nava/music/MainActivity;->phases$seedsFor$default(Lir/nava/music/Profile;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Ljava/util/List;
+@@ -41599,16 +41560,14 @@
+ 
+     move-object/from16 v7, v35
+ 
+-    .end local v35    # "g1":Ljava/lang/String;
+-    .local v7, "g1":Ljava/lang/String;
++
+     invoke-virtual {v1, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 
+     move-result-object v1
+ 
+     move-object/from16 v6, v31
+ 
+-    .end local v31    # "m1":Ljava/lang/String;
+-    .local v6, "m1":Ljava/lang/String;
++
+     invoke-virtual {v1, v6}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+ 
+     move-result-object v1
+@@ -41745,17 +41704,15 @@
+ 
+     move-object/from16 v31, v6
+ 
+-    .end local v6    # "m1":Ljava/lang/String;
+-    .restart local v31    # "m1":Ljava/lang/String;
++
+     move/from16 v6, v21
+ 
+     move/from16 v33, v11
+ 
+     move-object v11, v7
+ 
+-    .end local v7    # "g1":Ljava/lang/String;
+-    .local v11, "g1":Ljava/lang/String;
+-    .local v33, "known":I
++
++
+     move-object/from16 v7, v22
+ 
+     invoke-static/range {v1 .. v7}, Lir/nava/music/MainActivity;->phases$seedsFor$default(Lir/nava/music/Profile;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)Ljava/util/List;
+@@ -41797,11 +41754,10 @@
+ 
+     goto :goto_10
+ 
+-    .end local v31    # "m1":Ljava/lang/String;
+-    .end local v33    # "known":I
+-    .restart local v6    # "m1":Ljava/lang/String;
+-    .restart local v7    # "g1":Ljava/lang/String;
+-    .local v11, "known":I
++
++
++
++
+     :cond_1e
+     move-object/from16 v31, v6
+ 
+@@ -41810,11 +41766,11 @@
+     move-object v11, v7
+ 
+     .line 1252
+-    .end local v6    # "m1":Ljava/lang/String;
+-    .end local v7    # "g1":Ljava/lang/String;
+-    .local v11, "g1":Ljava/lang/String;
+-    .restart local v31    # "m1":Ljava/lang/String;
+-    .restart local v33    # "known":I
++
++
++
++
++
+     :goto_10
+     if-eqz v15, :cond_21
+ 
+@@ -41867,19 +41823,17 @@
+     .line 4123
+     move-object v2, v1
+ 
+-    .local v2, "it":Ljava/lang/String;
+     const/4 v3, 0x0
+ 
+     .line 1254
+-    .local v3, "$i$a$-takeIf-MainActivity$phases$1":I
++
+     invoke-static {v2, v8}, Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z
+ 
+     move-result v4
+ 
+     const/4 v2, 0x1
+ 
+-    .end local v2    # "it":Ljava/lang/String;
+-    .end local v3    # "$i$a$-takeIf-MainActivity$phases$1":I
++
+     xor-int/lit8 v3, v4, 0x1
+ 
+     if-eqz v3, :cond_1f
+@@ -42010,23 +41964,22 @@
+ 
+     check-cast v1, Ljava/lang/Iterable;
+ 
+-    .local v1, "$this$distinctBy$iv":Ljava/lang/Iterable;
+     const/4 v2, 0x0
+ 
+     .line 4269
+-    .local v2, "$i$f$distinctBy":I
++
+     new-instance v3, Ljava/util/HashSet;
+ 
+     invoke-direct {v3}, Ljava/util/HashSet;-><init>()V
+ 
+     .line 4270
+-    .local v3, "set$iv":Ljava/util/HashSet;
++
+     new-instance v4, Ljava/util/ArrayList;
+ 
+     invoke-direct {v4}, Ljava/util/ArrayList;-><init>()V
+ 
+     .line 4271
+-    .local v4, "list$iv":Ljava/util/ArrayList;
++
+     invoke-interface {v1}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v5
+@@ -42043,20 +41996,18 @@
+     move-result-object v6
+ 
+     .line 4272
+-    .local v6, "e$iv":Ljava/lang/Object;
++
+     move-object v7, v6
+ 
+     check-cast v7, Ljava/lang/String;
+ 
+-    .local v7, "it":Ljava/lang/String;
+     const/4 v12, 0x0
+ 
+     .line 1258
+-    .local v12, "$i$a$-distinctBy-MainActivity$phases$2":I
++
+     move-object/from16 v18, v1
+ 
+-    .end local v1    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .restart local v18    # "$this$distinctBy$iv":Ljava/lang/Iterable;
++
+     sget-object v1, Lir/nava/music/ArtistNames;->INSTANCE:Lir/nava/music/ArtistNames;
+ 
+     invoke-virtual {v1, v7}, Lir/nava/music/ArtistNames;->primary(Ljava/lang/String;)Ljava/lang/String;
+@@ -42064,12 +42015,12 @@
+     move-result-object v1
+ 
+     .line 4272
+-    .end local v7    # "it":Ljava/lang/String;
+-    .end local v12    # "$i$a$-distinctBy-MainActivity$phases$2":I
++
++
+     nop
+ 
+     .line 4273
+-    .local v1, "key$iv":Ljava/lang/Object;
++
+     invoke-virtual {v3, v1}, Ljava/util/HashSet;->add(Ljava/lang/Object;)Z
+ 
+     move-result v7
+@@ -42090,22 +42041,20 @@
+     goto :goto_13
+ 
+     .line 4276
+-    .end local v6    # "e$iv":Ljava/lang/Object;
+-    .end local v18    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .local v1, "$this$distinctBy$iv":Ljava/lang/Iterable;
++
++
++
+     :cond_23
+     move-object/from16 v18, v1
+ 
+-    .end local v1    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .restart local v18    # "$this$distinctBy$iv":Ljava/lang/Iterable;
++
+     move-object v1, v4
+ 
+     check-cast v1, Ljava/util/List;
+ 
+-    .end local v2    # "$i$f$distinctBy":I
+-    .end local v3    # "set$iv":Ljava/util/HashSet;
+-    .end local v4    # "list$iv":Ljava/util/ArrayList;
+-    .end local v18    # "$this$distinctBy$iv":Ljava/lang/Iterable;
++
++
++
+     check-cast v1, Ljava/lang/Iterable;
+ 
+     .line 1258
+@@ -42161,8 +42110,7 @@
+     :cond_24
+     move-object/from16 v8, v34
+ 
+-    .end local v34    # "g2":Ljava/lang/String;
+-    .local v8, "g2":Ljava/lang/String;
++
+     if-eqz v8, :cond_25
+ 
+     invoke-virtual/range {v17 .. v17}, Lir/nava/music/Profile;->getGenres()Ljava/util/List;
+@@ -42296,8 +42244,7 @@
+ 
+     move-object/from16 v9, v31
+ 
+-    .end local v31    # "m1":Ljava/lang/String;
+-    .local v9, "m1":Ljava/lang/String;
++
+     invoke-static {v13, v9}, Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z
+ 
+     move-result v1
+@@ -42409,14 +42356,13 @@
+ 
+     goto :goto_14
+ 
+-    .end local v9    # "m1":Ljava/lang/String;
+-    .restart local v31    # "m1":Ljava/lang/String;
++
+     :cond_26
+     move-object/from16 v9, v31
+ 
+     .line 1266
+-    .end local v31    # "m1":Ljava/lang/String;
+-    .restart local v9    # "m1":Ljava/lang/String;
++
++
+     :cond_27
+     :goto_14
+     move-object/from16 v12, v30
+@@ -42534,23 +42480,22 @@
+ 
+     check-cast v1, Ljava/lang/Iterable;
+ 
+-    .restart local v1    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+     const/4 v2, 0x0
+ 
+     .line 4277
+-    .restart local v2    # "$i$f$distinctBy":I
++
+     new-instance v3, Ljava/util/HashSet;
+ 
+     invoke-direct {v3}, Ljava/util/HashSet;-><init>()V
+ 
+     .line 4278
+-    .restart local v3    # "set$iv":Ljava/util/HashSet;
++
+     new-instance v4, Ljava/util/ArrayList;
+ 
+     invoke-direct {v4}, Ljava/util/ArrayList;-><init>()V
+ 
+     .line 4279
+-    .restart local v4    # "list$iv":Ljava/util/ArrayList;
++
+     invoke-interface {v1}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v5
+@@ -42568,27 +42513,26 @@
+     move-result-object v6
+ 
+     .line 4280
+-    .restart local v6    # "e$iv":Ljava/lang/Object;
++
+     move-object v7, v6
+ 
+     check-cast v7, Lir/nava/music/MainActivity$Phase;
+ 
+-    .local v7, "it":Lir/nava/music/MainActivity$Phase;
+     const/4 v12, 0x0
+ 
+     .line 1268
+-    .local v12, "$i$a$-distinctBy-MainActivity$phases$3":I
++
+     invoke-virtual {v7}, Lir/nava/music/MainActivity$Phase;->getName()Ljava/lang/String;
+ 
+     move-result-object v7
+ 
+     .line 4280
+-    .end local v7    # "it":Lir/nava/music/MainActivity$Phase;
+-    .end local v12    # "$i$a$-distinctBy-MainActivity$phases$3":I
++
++
+     nop
+ 
+     .line 4281
+-    .local v7, "key$iv":Ljava/lang/Object;
++
+     invoke-virtual {v3, v7}, Ljava/util/HashSet;->add(Ljava/lang/Object;)Z
+ 
+     move-result v12
+@@ -42601,17 +42545,16 @@
+     goto :goto_16
+ 
+     .line 4284
+-    .end local v6    # "e$iv":Ljava/lang/Object;
+-    .end local v7    # "key$iv":Ljava/lang/Object;
++
++
+     :cond_2a
+     move-object v1, v4
+ 
+     check-cast v1, Ljava/util/List;
+ 
+-    .end local v1    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .end local v2    # "$i$f$distinctBy":I
+-    .end local v3    # "set$iv":Ljava/util/HashSet;
+-    .end local v4    # "list$iv":Ljava/util/ArrayList;
++
++
++
+     check-cast v1, Ljava/lang/Iterable;
+ 
+     .line 1268
+@@ -42622,17 +42565,17 @@
+     move-result-object v1
+ 
+     .line 1270
+-    .end local v8    # "g2":Ljava/lang/String;
+-    .end local v9    # "m1":Ljava/lang/String;
+-    .end local v10    # "st1":Ljava/lang/String;
+-    .end local v11    # "g1":Ljava/lang/String;
+-    .end local v13    # "m2":Ljava/lang/String;
+-    .end local v15    # "topArtist":Ljava/lang/String;
+-    .end local v17    # "prof":Lir/nava/music/Profile;
+-    .end local v29    # "recentArtists":Ljava/util/List;
+-    .end local v30    # "out":Ljava/util/List;
+-    .end local v39    # "boxes":Ljava/util/List;
+-    .local v1, "boxes":Ljava/util/List;
++
++
++
++
++
++
++
++
++
++
++
+     :goto_17
+     new-instance v2, Ljava/lang/StringBuilder;
+ 
+@@ -42693,7 +42636,7 @@
+     move-result-object v2
+ 
+     .line 1272
+-    .local v2, "sig":Ljava/lang/String;
++
+     iget-object v3, v0, Lir/nava/music/MainActivity;->phaseLogSig:Ljava/lang/String;
+ 
+     invoke-static {v2, v3}, Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z
+@@ -42724,8 +42667,7 @@
+ 
+     move/from16 v6, v33
+ 
+-    .end local v33    # "known":I
+-    .local v6, "known":I
++
+     invoke-virtual {v4, v5, v6}, Lorg/json/JSONObject;->put(Ljava/lang/String;I)Lorg/json/JSONObject;
+ 
+     move-result-object v4
+@@ -42734,8 +42676,7 @@
+ 
+     move/from16 v7, v40
+ 
+-    .end local v40    # "played":I
+-    .local v7, "played":I
++
+     invoke-virtual {v4, v5, v7}, Lorg/json/JSONObject;->put(Ljava/lang/String;I)Lorg/json/JSONObject;
+ 
+     move-result-object v4
+@@ -42829,11 +42770,10 @@
+ 
+     check-cast v5, Ljava/lang/Iterable;
+ 
+-    .local v5, "$this$map$iv":Ljava/lang/Iterable;
+     const/4 v8, 0x0
+ 
+     .line 4285
+-    .local v8, "$i$f$map":I
++
+     new-instance v9, Ljava/util/ArrayList;
+ 
+     const/16 v10, 0xa
+@@ -42846,14 +42786,12 @@
+ 
+     check-cast v9, Ljava/util/Collection;
+ 
+-    .local v9, "destination$iv$iv":Ljava/util/Collection;
+     move-object v11, v5
+ 
+-    .local v11, "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+     const/4 v12, 0x0
+ 
+     .line 4286
+-    .local v12, "$i$f$mapTo":I
++
+     invoke-interface {v11}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v13
+@@ -42870,16 +42808,15 @@
+     move-result-object v15
+ 
+     .line 4287
+-    .local v15, "item$iv$iv":Ljava/lang/Object;
++
+     move-object/from16 v16, v15
+ 
+     check-cast v16, Lkotlin/Pair;
+ 
+-    .local v16, "it":Lkotlin/Pair;
+     const/16 v17, 0x0
+ 
+     .line 1282
+-    .local v17, "$i$a$-map-MainActivity$phases$4":I
++
+     invoke-virtual/range {v16 .. v16}, Lkotlin/Pair;->getFirst()Ljava/lang/Object;
+ 
+     move-result-object v18
+@@ -42889,8 +42826,8 @@
+     check-cast v10, Ljava/lang/String;
+ 
+     .line 4287
+-    .end local v16    # "it":Lkotlin/Pair;
+-    .end local v17    # "$i$a$-map-MainActivity$phases$4":I
++
++
+     invoke-interface {v9, v10}, Ljava/util/Collection;->add(Ljava/lang/Object;)Z
+ 
+     const/16 v10, 0xa
+@@ -42898,21 +42835,20 @@
+     goto :goto_1b
+ 
+     .line 4288
+-    .end local v15    # "item$iv$iv":Ljava/lang/Object;
++
+     :cond_2e
+     nop
+ 
+-    .end local v9    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v11    # "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v12    # "$i$f$mapTo":I
++
++
+     check-cast v9, Ljava/util/List;
+ 
+     .line 4285
+     nop
+ 
+     .line 1282
+-    .end local v5    # "$this$map$iv":Ljava/lang/Iterable;
+-    .end local v8    # "$i$f$map":I
++
++
+     goto :goto_1c
+ 
+     :cond_2f
+@@ -42938,11 +42874,10 @@
+ 
+     check-cast v5, Ljava/lang/Iterable;
+ 
+-    .restart local v5    # "$this$map$iv":Ljava/lang/Iterable;
+     const/4 v8, 0x0
+ 
+     .line 4289
+-    .restart local v8    # "$i$f$map":I
++
+     new-instance v9, Ljava/util/ArrayList;
+ 
+     const/16 v10, 0xa
+@@ -42955,14 +42890,12 @@
+ 
+     check-cast v9, Ljava/util/Collection;
+ 
+-    .restart local v9    # "destination$iv$iv":Ljava/util/Collection;
+     move-object v10, v5
+ 
+-    .local v10, "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+     const/4 v11, 0x0
+ 
+     .line 4290
+-    .local v11, "$i$f$mapTo":I
++
+     invoke-interface {v10}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v12
+@@ -42979,42 +42912,39 @@
+     move-result-object v13
+ 
+     .line 4291
+-    .local v13, "item$iv$iv":Ljava/lang/Object;
++
+     move-object v15, v13
+ 
+     check-cast v15, Lir/nava/music/MainActivity$Phase;
+ 
+-    .local v15, "it":Lir/nava/music/MainActivity$Phase;
+     const/16 v16, 0x0
+ 
+     .line 1283
+-    .local v16, "$i$a$-map-MainActivity$phases$5":I
++
+     invoke-virtual {v15}, Lir/nava/music/MainActivity$Phase;->getName()Ljava/lang/String;
+ 
+     move-result-object v15
+ 
+     .line 4291
+-    .end local v15    # "it":Lir/nava/music/MainActivity$Phase;
+-    .end local v16    # "$i$a$-map-MainActivity$phases$5":I
++
++
+     invoke-interface {v9, v15}, Ljava/util/Collection;->add(Ljava/lang/Object;)Z
+ 
+     goto :goto_1d
+ 
+     .line 4292
+-    .end local v13    # "item$iv$iv":Ljava/lang/Object;
++
+     :cond_30
+     nop
+ 
+-    .end local v9    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v10    # "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v11    # "$i$f$mapTo":I
++
++
+     check-cast v9, Ljava/util/List;
+ 
+     .line 4289
+     nop
+ 
+-    .end local v5    # "$this$map$iv":Ljava/lang/Iterable;
+-    .end local v8    # "$i$f$map":I
++
+     check-cast v9, Ljava/util/Collection;
+ 
+     .line 1283
+@@ -43045,22 +42975,29 @@
+     goto :goto_1e
+ 
+     .line 1272
+-    .end local v6    # "known":I
+-    .end local v7    # "played":I
+-    .restart local v33    # "known":I
+-    .restart local v40    # "played":I
++
++
++
++
+     :cond_31
+     move/from16 v6, v33
+ 
+     move/from16 v7, v40
+ 
+     .line 1286
+-    .end local v33    # "known":I
+-    .end local v40    # "played":I
+-    .restart local v6    # "known":I
+-    .restart local v7    # "played":I
++
++
++
++
+     :goto_1e
+     return-object v1
++.end method
++.method private final phases(Lir/nava/music/Profile;)Ljava/util/List;
++    .locals 1
++    iget-object v0,p0,Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
++    invoke-virtual {p0,p1,v0},Lir/nava/music/MainActivity;->computeExplorePhases(Lir/nava/music/Profile;Ljava/util/List;)Ljava/util/List;
++    move-result-object v0
++    return-object v0
+ .end method
+ 
+ .method private static final phases$arr(Ljava/util/List;)Lorg/json/JSONArray;
+@@ -47884,26 +47821,25 @@
+     return-void
+ .end method
+ 
+-.method private final refreshArtistShelf(Lir/nava/music/Profile;)V
++.method public final computeExploreArtists(Lir/nava/music/Profile;Ljava/util/List;Ljava/util/List;Lir/nava/music/Track;)Ljava/util/List;
+     .locals 24
+-    .param p1, "profile"    # Lir/nava/music/Profile;
++
+ 
+     .line 1678
+     move-object/from16 v8, p0
+ 
+-    iget-object v0, v8, Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
++    move-object/from16 v0,p2
+ 
+     check-cast v0, Ljava/util/Collection;
+ 
+-    iget-object v1, v8, Lir/nava/music/MainActivity;->suggestions:Ljava/util/List;
++    move-object/from16 v1,p3
+ 
+     check-cast v1, Ljava/lang/Iterable;
+ 
+-    .local v1, "$this$map$iv":Ljava/lang/Iterable;
+     const/4 v2, 0x0
+ 
+     .line 4371
+-    .local v2, "$i$f$map":I
++
+     new-instance v3, Ljava/util/ArrayList;
+ 
+     const/16 v4, 0xa
+@@ -47916,14 +47852,12 @@
+ 
+     check-cast v3, Ljava/util/Collection;
+ 
+-    .local v3, "destination$iv$iv":Ljava/util/Collection;
+     move-object v5, v1
+ 
+-    .local v5, "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+     const/4 v6, 0x0
+ 
+     .line 4372
+-    .local v6, "$i$f$mapTo":I
++
+     invoke-interface {v5}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v7
+@@ -47940,42 +47874,39 @@
+     move-result-object v9
+ 
+     .line 4373
+-    .local v9, "item$iv$iv":Ljava/lang/Object;
++
+     move-object v10, v9
+ 
+     check-cast v10, Lir/nava/music/Suggestion;
+ 
+-    .local v10, "it":Lir/nava/music/Suggestion;
+     const/4 v11, 0x0
+ 
+     .line 1678
+-    .local v11, "$i$a$-map-MainActivity$refreshArtistShelf$played$1":I
++
+     invoke-virtual {v10}, Lir/nava/music/Suggestion;->getTrack()Lir/nava/music/Track;
+ 
+     move-result-object v10
+ 
+     .line 4373
+-    .end local v10    # "it":Lir/nava/music/Suggestion;
+-    .end local v11    # "$i$a$-map-MainActivity$refreshArtistShelf$played$1":I
++
++
+     invoke-interface {v3, v10}, Ljava/util/Collection;->add(Ljava/lang/Object;)Z
+ 
+     goto :goto_0
+ 
+     .line 4374
+-    .end local v9    # "item$iv$iv":Ljava/lang/Object;
++
+     :cond_0
+     nop
+ 
+-    .end local v3    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v5    # "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v6    # "$i$f$mapTo":I
++
++
+     check-cast v3, Ljava/util/List;
+ 
+     .line 4371
+     nop
+ 
+-    .end local v1    # "$this$map$iv":Ljava/lang/Iterable;
+-    .end local v2    # "$i$f$map":I
++
+     check-cast v3, Ljava/lang/Iterable;
+ 
+     .line 1678
+@@ -47985,11 +47916,7 @@
+ 
+     check-cast v0, Ljava/util/Collection;
+ 
+-    sget-object v1, Lir/nava/music/PlayerService;->Companion:Lir/nava/music/PlayerService$Companion;
+-
+-    invoke-virtual {v1}, Lir/nava/music/PlayerService$Companion;->getCurrent()Lir/nava/music/Track;
+-
+-    move-result-object v1
++    move-object/from16 v1,p4
+ 
+     invoke-static {v1}, Lkotlin/collections/CollectionsKt;->listOfNotNull(Ljava/lang/Object;)Ljava/util/List;
+ 
+@@ -48006,23 +47933,22 @@
+     .line 1679
+     nop
+ 
+-    .local v0, "$this$distinctBy$iv":Ljava/lang/Iterable;
+     const/4 v1, 0x0
+ 
+     .line 4375
+-    .local v1, "$i$f$distinctBy":I
++
+     new-instance v2, Ljava/util/HashSet;
+ 
+     invoke-direct {v2}, Ljava/util/HashSet;-><init>()V
+ 
+     .line 4376
+-    .local v2, "set$iv":Ljava/util/HashSet;
++
+     new-instance v3, Ljava/util/ArrayList;
+ 
+     invoke-direct {v3}, Ljava/util/ArrayList;-><init>()V
+ 
+     .line 4377
+-    .local v3, "list$iv":Ljava/util/ArrayList;
++
+     invoke-interface {v0}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v5
+@@ -48040,27 +47966,26 @@
+     move-result-object v6
+ 
+     .line 4378
+-    .local v6, "e$iv":Ljava/lang/Object;
++
+     move-object v7, v6
+ 
+     check-cast v7, Lir/nava/music/Track;
+ 
+-    .local v7, "it":Lir/nava/music/Track;
+     const/4 v9, 0x0
+ 
+     .line 1679
+-    .local v9, "$i$a$-distinctBy-MainActivity$refreshArtistShelf$played$2":I
++
+     invoke-virtual {v7}, Lir/nava/music/Track;->getKey()Ljava/lang/String;
+ 
+     move-result-object v7
+ 
+     .line 4378
+-    .end local v7    # "it":Lir/nava/music/Track;
+-    .end local v9    # "$i$a$-distinctBy-MainActivity$refreshArtistShelf$played$2":I
++
++
+     nop
+ 
+     .line 4379
+-    .local v7, "key$iv":Ljava/lang/Object;
++
+     invoke-virtual {v2, v7}, Ljava/util/HashSet;->add(Ljava/lang/Object;)Z
+ 
+     move-result v9
+@@ -48073,41 +47998,37 @@
+     goto :goto_1
+ 
+     .line 4382
+-    .end local v6    # "e$iv":Ljava/lang/Object;
+-    .end local v7    # "key$iv":Ljava/lang/Object;
++
++
+     :cond_2
+     move-object v0, v3
+ 
+     check-cast v0, Ljava/util/List;
+ 
+-    .end local v0    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .end local v1    # "$i$f$distinctBy":I
+-    .end local v2    # "set$iv":Ljava/util/HashSet;
+-    .end local v3    # "list$iv":Ljava/util/ArrayList;
++
++
++
+     check-cast v0, Ljava/lang/Iterable;
+ 
+     .line 1679
+     nop
+ 
+-    .local v0, "$this$filter$iv":Ljava/lang/Iterable;
+     const/4 v1, 0x0
+ 
+     .line 4383
+-    .local v1, "$i$f$filter":I
++
+     new-instance v2, Ljava/util/ArrayList;
+ 
+     invoke-direct {v2}, Ljava/util/ArrayList;-><init>()V
+ 
+     check-cast v2, Ljava/util/Collection;
+ 
+-    .local v2, "destination$iv$iv":Ljava/util/Collection;
+     move-object v3, v0
+ 
+-    .local v3, "$this$filterTo$iv$iv":Ljava/lang/Iterable;
+     const/4 v5, 0x0
+ 
+     .line 4384
+-    .local v5, "$i$f$filterTo":I
++
+     invoke-interface {v3}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v6
+@@ -48130,16 +48051,14 @@
+ 
+     move-result-object v7
+ 
+-    .local v7, "element$iv$iv":Ljava/lang/Object;
+     move-object v12, v7
+ 
+     check-cast v12, Lir/nava/music/Track;
+ 
+-    .local v12, "it":Lir/nava/music/Track;
+     const/4 v13, 0x0
+ 
+     .line 1679
+-    .local v13, "$i$a$-filter-MainActivity$refreshArtistShelf$played$3":I
++
+     iget-object v14, v8, Lir/nava/music/MainActivity;->signals:Lir/nava/music/Signals;
+ 
+     if-nez v14, :cond_4
+@@ -48170,8 +48089,8 @@
+     move v9, v10
+ 
+     .line 4384
+-    .end local v12    # "it":Lir/nava/music/Track;
+-    .end local v13    # "$i$a$-filter-MainActivity$refreshArtistShelf$played$3":I
++
++
+     :goto_4
+     if-eqz v9, :cond_3
+ 
+@@ -48180,30 +48099,27 @@
+     goto :goto_2
+ 
+     .line 4385
+-    .end local v7    # "element$iv$iv":Ljava/lang/Object;
++
+     :cond_6
+     nop
+ 
+-    .end local v2    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v3    # "$this$filterTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v5    # "$i$f$filterTo":I
++
++
+     check-cast v2, Ljava/util/List;
+ 
+     .line 4383
+     nop
+ 
+-    .end local v0    # "$this$filter$iv":Ljava/lang/Iterable;
+-    .end local v1    # "$i$f$filter":I
++
+     check-cast v2, Ljava/lang/Iterable;
+ 
+     .line 1680
+     move-object v0, v2
+ 
+-    .local v0, "$this$sortedByDescending$iv":Ljava/lang/Iterable;
+     const/4 v1, 0x0
+ 
+     .line 4386
+-    .local v1, "$i$f$sortedByDescending":I
++
+     new-instance v2, Lir/nava/music/MainActivity$refreshArtistShelf$$inlined$sortedByDescending$1;
+ 
+     invoke-direct {v2, v8}, Lir/nava/music/MainActivity$refreshArtistShelf$$inlined$sortedByDescending$1;-><init>(Lir/nava/music/MainActivity;)V
+@@ -48214,8 +48130,7 @@
+ 
+     move-result-object v0
+ 
+-    .end local v0    # "$this$sortedByDescending$iv":Ljava/lang/Iterable;
+-    .end local v1    # "$i$f$sortedByDescending":I
++
+     check-cast v0, Ljava/lang/Iterable;
+ 
+     .line 1680
+@@ -48227,11 +48142,10 @@
+ 
+     check-cast v0, Ljava/lang/Iterable;
+ 
+-    .local v0, "$this$map$iv":Ljava/lang/Iterable;
+     const/4 v1, 0x0
+ 
+     .line 4387
+-    .local v1, "$i$f$map":I
++
+     new-instance v2, Ljava/util/ArrayList;
+ 
+     invoke-static {v0, v4}, Lkotlin/collections/CollectionsKt;->collectionSizeOrDefault(Ljava/lang/Iterable;I)I
+@@ -48242,14 +48156,12 @@
+ 
+     check-cast v2, Ljava/util/Collection;
+ 
+-    .restart local v2    # "destination$iv$iv":Ljava/util/Collection;
+     move-object v3, v0
+ 
+-    .local v3, "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+     const/4 v5, 0x0
+ 
+     .line 4388
+-    .local v5, "$i$f$mapTo":I
++
+     invoke-interface {v3}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v6
+@@ -48266,50 +48178,48 @@
+     move-result-object v7
+ 
+     .line 4389
+-    .local v7, "item$iv$iv":Ljava/lang/Object;
++
+     move-object v12, v7
+ 
+     check-cast v12, Lir/nava/music/Track;
+ 
+-    .restart local v12    # "it":Lir/nava/music/Track;
+     const/4 v13, 0x0
+ 
+     .line 1680
+-    .local v13, "$i$a$-map-MainActivity$refreshArtistShelf$played$5":I
++
+     invoke-virtual {v12}, Lir/nava/music/Track;->getArtist()Ljava/lang/String;
+ 
+     move-result-object v12
+ 
+     .line 4389
+-    .end local v12    # "it":Lir/nava/music/Track;
+-    .end local v13    # "$i$a$-map-MainActivity$refreshArtistShelf$played$5":I
++
++
+     invoke-interface {v2, v12}, Ljava/util/Collection;->add(Ljava/lang/Object;)Z
+ 
+     goto :goto_5
+ 
+     .line 4390
+-    .end local v7    # "item$iv$iv":Ljava/lang/Object;
++
+     :cond_7
+     nop
+ 
+-    .end local v2    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v3    # "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v5    # "$i$f$mapTo":I
++
++
+     check-cast v2, Ljava/util/List;
+ 
+     .line 4387
+     nop
+ 
+     .line 1680
+-    .end local v0    # "$this$map$iv":Ljava/lang/Iterable;
+-    .end local v1    # "$i$f$map":I
++
++
+     nop
+ 
+     .line 1678
+     move-object v12, v2
+ 
+     .line 1681
+-    .local v12, "played":Ljava/util/List;
++
+     sget-object v0, Lir/nava/music/ArtistLikes;->INSTANCE:Lir/nava/music/ArtistLikes;
+ 
+     move-object v1, v8
+@@ -48335,11 +48245,10 @@
+ 
+     check-cast v2, Ljava/lang/Iterable;
+ 
+-    .local v2, "$this$map$iv":Ljava/lang/Iterable;
+     const/4 v3, 0x0
+ 
+     .line 4391
+-    .local v3, "$i$f$map":I
++
+     new-instance v5, Ljava/util/ArrayList;
+ 
+     invoke-static {v2, v4}, Lkotlin/collections/CollectionsKt;->collectionSizeOrDefault(Ljava/lang/Iterable;I)I
+@@ -48350,14 +48259,12 @@
+ 
+     check-cast v5, Ljava/util/Collection;
+ 
+-    .local v5, "destination$iv$iv":Ljava/util/Collection;
+     move-object v6, v2
+ 
+-    .local v6, "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+     const/4 v7, 0x0
+ 
+     .line 4392
+-    .local v7, "$i$f$mapTo":I
++
+     invoke-interface {v6}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v13
+@@ -48374,16 +48281,15 @@
+     move-result-object v14
+ 
+     .line 4393
+-    .local v14, "item$iv$iv":Ljava/lang/Object;
++
+     move-object v15, v14
+ 
+     check-cast v15, Lkotlin/Pair;
+ 
+-    .local v15, "it":Lkotlin/Pair;
+     const/16 v16, 0x0
+ 
+     .line 1682
+-    .local v16, "$i$a$-map-MainActivity$refreshArtistShelf$artists$1":I
++
+     invoke-virtual {v15}, Lkotlin/Pair;->getFirst()Ljava/lang/Object;
+ 
+     move-result-object v17
+@@ -48393,27 +48299,25 @@
+     check-cast v15, Ljava/lang/String;
+ 
+     .line 4393
+-    .end local v15    # "it":Lkotlin/Pair;
+-    .end local v16    # "$i$a$-map-MainActivity$refreshArtistShelf$artists$1":I
++
++
+     invoke-interface {v5, v15}, Ljava/util/Collection;->add(Ljava/lang/Object;)Z
+ 
+     goto :goto_6
+ 
+     .line 4394
+-    .end local v14    # "item$iv$iv":Ljava/lang/Object;
++
+     :cond_8
+     nop
+ 
+-    .end local v5    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v6    # "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v7    # "$i$f$mapTo":I
++
++
+     check-cast v5, Ljava/util/List;
+ 
+     .line 4391
+     nop
+ 
+-    .end local v2    # "$this$map$iv":Ljava/lang/Iterable;
+-    .end local v3    # "$i$f$map":I
++
+     goto :goto_7
+ 
+     .line 1682
+@@ -48428,15 +48332,14 @@
+     move-result-object v5
+ 
+     :cond_a
+-    iget-object v2, v8, Lir/nava/music/MainActivity;->suggestions:Ljava/util/List;
++    move-object/from16 v2,p3
+ 
+     check-cast v2, Ljava/lang/Iterable;
+ 
+-    .restart local v2    # "$this$map$iv":Ljava/lang/Iterable;
+     const/4 v3, 0x0
+ 
+     .line 4395
+-    .restart local v3    # "$i$f$map":I
++
+     new-instance v6, Ljava/util/ArrayList;
+ 
+     invoke-static {v2, v4}, Lkotlin/collections/CollectionsKt;->collectionSizeOrDefault(Ljava/lang/Iterable;I)I
+@@ -48449,14 +48352,12 @@
+ 
+     check-cast v4, Ljava/util/Collection;
+ 
+-    .local v4, "destination$iv$iv":Ljava/util/Collection;
+     move-object v6, v2
+ 
+-    .restart local v6    # "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+     const/4 v7, 0x0
+ 
+     .line 4396
+-    .restart local v7    # "$i$f$mapTo":I
++
+     invoke-interface {v6}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v13
+@@ -48473,16 +48374,15 @@
+     move-result-object v14
+ 
+     .line 4397
+-    .restart local v14    # "item$iv$iv":Ljava/lang/Object;
++
+     move-object v15, v14
+ 
+     check-cast v15, Lir/nava/music/Suggestion;
+ 
+-    .local v15, "it":Lir/nava/music/Suggestion;
+     const/16 v16, 0x0
+ 
+     .line 1682
+-    .local v16, "$i$a$-map-MainActivity$refreshArtistShelf$artists$2":I
++
+     invoke-virtual {v15}, Lir/nava/music/Suggestion;->getTrack()Lir/nava/music/Track;
+ 
+     move-result-object v17
+@@ -48492,28 +48392,27 @@
+     move-result-object v15
+ 
+     .line 4397
+-    .end local v15    # "it":Lir/nava/music/Suggestion;
+-    .end local v16    # "$i$a$-map-MainActivity$refreshArtistShelf$artists$2":I
++
++
+     invoke-interface {v4, v15}, Ljava/util/Collection;->add(Ljava/lang/Object;)Z
+ 
+     goto :goto_8
+ 
+     .line 4398
+-    .end local v14    # "item$iv$iv":Ljava/lang/Object;
++
+     :cond_b
+     nop
+ 
+-    .end local v4    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v6    # "$this$mapTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v7    # "$i$f$mapTo":I
++
++
+     check-cast v4, Ljava/util/List;
+ 
+     .line 4395
+     nop
+ 
+     .line 1681
+-    .end local v2    # "$this$map$iv":Ljava/lang/Iterable;
+-    .end local v3    # "$i$f$map":I
++
++
+     invoke-virtual {v1, v12, v5, v4}, Lir/nava/music/ArtistShelf;->recommend(Ljava/util/List;Ljava/util/List;Ljava/util/List;)Ljava/util/List;
+ 
+     move-result-object v1
+@@ -48529,25 +48428,22 @@
+     .line 1683
+     sget-object v1, Lir/nava/music/ArtistShelf;->INSTANCE:Lir/nava/music/ArtistShelf;
+ 
+-    .local v0, "$this$flatMap$iv":Ljava/lang/Iterable;
+     const/4 v2, 0x0
+ 
+     .line 4399
+-    .local v2, "$i$f$flatMap":I
++
+     new-instance v3, Ljava/util/ArrayList;
+ 
+     invoke-direct {v3}, Ljava/util/ArrayList;-><init>()V
+ 
+     check-cast v3, Ljava/util/Collection;
+ 
+-    .local v3, "destination$iv$iv":Ljava/util/Collection;
+     move-object v4, v0
+ 
+-    .local v4, "$this$flatMapTo$iv$iv":Ljava/lang/Iterable;
+     const/4 v5, 0x0
+ 
+     .line 4400
+-    .local v5, "$i$f$flatMapTo":I
++
+     invoke-interface {v4}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v6
+@@ -48564,40 +48460,38 @@
+     move-result-object v7
+ 
+     .line 4401
+-    .local v7, "element$iv$iv":Ljava/lang/Object;
++
+     move-object v13, v7
+ 
+     check-cast v13, Ljava/lang/String;
+ 
+-    .local v13, "p0":Ljava/lang/String;
+     const/4 v14, 0x0
+ 
+     .line 1683
+-    .local v14, "$i$a$-flatMap-MainActivity$refreshArtistShelf$artists$3":I
++
+     invoke-virtual {v1, v13}, Lir/nava/music/ArtistShelf;->names(Ljava/lang/String;)Ljava/util/List;
+ 
+     move-result-object v13
+ 
+     .line 4401
+-    .end local v13    # "p0":Ljava/lang/String;
+-    .end local v14    # "$i$a$-flatMap-MainActivity$refreshArtistShelf$artists$3":I
++
++
+     check-cast v13, Ljava/lang/Iterable;
+ 
+     .line 4402
+-    .local v13, "list$iv$iv":Ljava/lang/Iterable;
++
+     invoke-static {v3, v13}, Lkotlin/collections/CollectionsKt;->addAll(Ljava/util/Collection;Ljava/lang/Iterable;)Z
+ 
+     goto :goto_9
+ 
+     .line 4404
+-    .end local v7    # "element$iv$iv":Ljava/lang/Object;
+-    .end local v13    # "list$iv$iv":Ljava/lang/Iterable;
++
++
+     :cond_c
+     nop
+ 
+-    .end local v3    # "destination$iv$iv":Ljava/util/Collection;
+-    .end local v4    # "$this$flatMapTo$iv$iv":Ljava/lang/Iterable;
+-    .end local v5    # "$i$f$flatMapTo":I
++
++
+     move-object v1, v3
+ 
+     check-cast v1, Ljava/util/List;
+@@ -48605,30 +48499,28 @@
+     .line 4399
+     nop
+ 
+-    .end local v0    # "$this$flatMap$iv":Ljava/lang/Iterable;
+-    .end local v2    # "$i$f$flatMap":I
++
+     check-cast v1, Ljava/lang/Iterable;
+ 
+     .line 1683
+     sget-object v0, Lir/nava/music/ArtistNames;->INSTANCE:Lir/nava/music/ArtistNames;
+ 
+-    .local v1, "$this$distinctBy$iv":Ljava/lang/Iterable;
+     const/4 v2, 0x0
+ 
+     .line 4405
+-    .local v2, "$i$f$distinctBy":I
++
+     new-instance v3, Ljava/util/HashSet;
+ 
+     invoke-direct {v3}, Ljava/util/HashSet;-><init>()V
+ 
+     .line 4406
+-    .local v3, "set$iv":Ljava/util/HashSet;
++
+     new-instance v4, Ljava/util/ArrayList;
+ 
+     invoke-direct {v4}, Ljava/util/ArrayList;-><init>()V
+ 
+     .line 4407
+-    .local v4, "list$iv":Ljava/util/ArrayList;
++
+     invoke-interface {v1}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v5
+@@ -48646,27 +48538,26 @@
+     move-result-object v6
+ 
+     .line 4408
+-    .local v6, "e$iv":Ljava/lang/Object;
++
+     move-object v7, v6
+ 
+     check-cast v7, Ljava/lang/String;
+ 
+-    .local v7, "p0":Ljava/lang/String;
+     const/4 v13, 0x0
+ 
+     .line 1683
+-    .local v13, "$i$a$-distinctBy-MainActivity$refreshArtistShelf$artists$4":I
++
+     invoke-virtual {v0, v7}, Lir/nava/music/ArtistNames;->primary(Ljava/lang/String;)Ljava/lang/String;
+ 
+     move-result-object v7
+ 
+     .line 4408
+-    .end local v7    # "p0":Ljava/lang/String;
+-    .end local v13    # "$i$a$-distinctBy-MainActivity$refreshArtistShelf$artists$4":I
++
++
+     nop
+ 
+     .line 4409
+-    .local v7, "key$iv":Ljava/lang/Object;
++
+     invoke-virtual {v3, v7}, Ljava/util/HashSet;->add(Ljava/lang/Object;)Z
+ 
+     move-result v13
+@@ -48679,17 +48570,16 @@
+     goto :goto_a
+ 
+     .line 4412
+-    .end local v6    # "e$iv":Ljava/lang/Object;
+-    .end local v7    # "key$iv":Ljava/lang/Object;
++
++
+     :cond_e
+     move-object v0, v4
+ 
+     check-cast v0, Ljava/util/List;
+ 
+-    .end local v1    # "$this$distinctBy$iv":Ljava/lang/Iterable;
+-    .end local v2    # "$i$f$distinctBy":I
+-    .end local v3    # "set$iv":Ljava/util/HashSet;
+-    .end local v4    # "list$iv":Ljava/util/ArrayList;
++
++
++
+     check-cast v0, Ljava/lang/Iterable;
+ 
+     .line 1683
+@@ -48702,8 +48592,18 @@
+     .line 1681
+     move-object v14, v0
+ 
+-    .line 1684
+-    .local v14, "artists":Ljava/util/List;
++    return-object v14
++.end method
++
++.method private final refreshArtistShelf(Ljava/util/List;)V
++    .locals 24
++    move-object/from16 v8,p0
++    move-object/from16 v14,p1
++    const/4 v9,0x1
++    const/4 v10,0x0
++    const/4 v11,0x0
++    const/16 v13,0x8
++
+     iget-object v0, v8, Lir/nava/music/MainActivity;->artistShelf:Landroid/widget/LinearLayout;
+ 
+     if-nez v0, :cond_f
+@@ -48760,7 +48660,7 @@
+     move-result-object v10
+ 
+     .line 1687
+-    .local v10, "sig":Ljava/lang/String;
++
+     iget-object v0, v8, Lir/nava/music/MainActivity;->artistShelfSignature:Ljava/lang/String;
+ 
+     invoke-static {v10, v0}, Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z
+@@ -48810,7 +48710,7 @@
+     check-cast v7, Ljava/lang/String;
+ 
+     .line 1691
+-    .local v7, "name":Ljava/lang/String;
++
+     new-instance v0, Lir/nava/music/MainActivity$ArtistPhotoCard;
+ 
+     const/16 v1, 0x64
+@@ -48819,11 +48719,10 @@
+ 
+     move-object v1, v0
+ 
+-    .local v1, "$this$refreshArtistShelf_u24lambda_u24252":Lir/nava/music/MainActivity$ArtistPhotoCard;
+     const/4 v2, 0x0
+ 
+     .line 1692
+-    .local v2, "$i$a$-apply-MainActivity$refreshArtistShelf$card$1":I
++
+     new-instance v3, Lir/nava/music/MainActivity$refreshArtistShelf$card$1$1;
+ 
+     invoke-direct {v3, v8, v7}, Lir/nava/music/MainActivity$refreshArtistShelf$card$1$1;-><init>(Lir/nava/music/MainActivity;Ljava/lang/String;)V
+@@ -48838,12 +48737,12 @@
+     nop
+ 
+     .line 1691
+-    .end local v1    # "$this$refreshArtistShelf_u24lambda_u24252":Lir/nava/music/MainActivity$ArtistPhotoCard;
+-    .end local v2    # "$i$a$-apply-MainActivity$refreshArtistShelf$card$1":I
++
++
+     move-object/from16 v17, v0
+ 
+     .line 1694
+-    .local v17, "card":Lir/nava/music/MainActivity$ArtistPhotoCard;
++
+     iget-object v0, v8, Lir/nava/music/MainActivity;->artistRow:Landroid/widget/LinearLayout;
+ 
+     if-nez v0, :cond_13
+@@ -48876,8 +48775,7 @@
+ 
+     move-object/from16 v19, v7
+ 
+-    .end local v7    # "name":Ljava/lang/String;
+-    .local v19, "name":Ljava/lang/String;
++
+     move-object/from16 v7, v18
+ 
+     invoke-static/range {v0 .. v7}, Lir/nava/music/MainActivity;->put$default(Lir/nava/music/MainActivity;Landroid/widget/LinearLayout;Landroid/view/View;IIFILjava/lang/Object;)V
+@@ -48894,8 +48792,7 @@
+     :cond_14
+     invoke-direct {v8, v0, v13}, Lir/nava/music/MainActivity;->space(Landroid/widget/LinearLayout;I)V
+ 
+-    .end local v17    # "card":Lir/nava/music/MainActivity$ArtistPhotoCard;
+-    .end local v19    # "name":Ljava/lang/String;
++
+     goto :goto_b
+ 
+     .line 1697
+@@ -48957,18 +48854,18 @@
+ 
+     return-void
+ 
+-    .line 2218
+-    .local v11, "profile":Lir/nava/music/Profile;
+     :cond_3
+-    invoke-direct {v8, v11}, Lir/nava/music/MainActivity;->refreshArtistShelf(Lir/nava/music/Profile;)V
+-
+-    .line 2219
+-    invoke-direct {v8, v11}, Lir/nava/music/MainActivity;->phases(Lir/nava/music/Profile;)Ljava/util/List;
+-
+-    move-result-object v12
+-
+-    .line 2220
+-    .local v12, "currentPhases":Ljava/util/List;
++    invoke-direct {v8,v11},Lir/nava/music/MainActivity;->requestExploreHeader(Lir/nava/music/Profile;)V
++    return-void
++.end method
++
++.method private final bindExplorePhases(Ljava/util/List;)V
++    .locals 25
++    move-object/from16 v8,p0
++    const/4 v9,0x0
++    const/16 v10,0x8
++    move-object/from16 v12,p1
++
+     new-instance v0, Ljava/lang/StringBuilder;
+ 
+     invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+@@ -49026,7 +48923,7 @@
+     move-result-object v13
+ 
+     .line 2222
+-    .local v13, "sig":Ljava/lang/String;
++
+     iget-object v0, v8, Lir/nava/music/MainActivity;->playlistSignature:Ljava/lang/String;
+ 
+     invoke-static {v13, v0}, Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z
+@@ -49060,15 +48957,14 @@
+ 
+     check-cast v15, Ljava/lang/Iterable;
+ 
+-    .local v15, "$this$forEachIndexed$iv":Ljava/lang/Iterable;
+     const/16 v16, 0x0
+ 
+     .line 4428
+-    .local v16, "$i$f$forEachIndexed":I
++
+     const/4 v0, 0x0
+ 
+     .line 4429
+-    .local v0, "index$iv":I
++
+     invoke-interface {v15}, Ljava/lang/Iterable;->iterator()Ljava/util/Iterator;
+ 
+     move-result-object v17
+@@ -49084,11 +48980,9 @@
+ 
+     move-result-object v18
+ 
+-    .local v18, "item$iv":Ljava/lang/Object;
+     add-int/lit8 v19, v0, 0x1
+ 
+-    .end local v0    # "index$iv":I
+-    .local v19, "index$iv":I
++
+     if-gez v0, :cond_6
+ 
+     invoke-static {}, Lkotlin/collections/CollectionsKt;->throwIndexOverflow()V
+@@ -49098,14 +48992,12 @@
+ 
+     check-cast v7, Lir/nava/music/MainActivity$Phase;
+ 
+-    .local v7, "phase":Lir/nava/music/MainActivity$Phase;
+     move v6, v0
+ 
+-    .local v6, "index":I
+     const/16 v20, 0x0
+ 
+     .line 2226
+-    .local v20, "$i$a$-forEachIndexed-MainActivity$refreshExploreBox$1":I
++
+     new-instance v0, Lir/nava/music/MainActivity$refreshExploreBox$1$card$1;
+ 
+     invoke-direct {v0, v8, v7}, Lir/nava/music/MainActivity$refreshExploreBox$1$card$1;-><init>(Lir/nava/music/MainActivity;Lir/nava/music/MainActivity$Phase;)V
+@@ -49117,7 +49009,7 @@
+     move-result-object v5
+ 
+     .line 2227
+-    .local v5, "card":Landroid/widget/FrameLayout;
++
+     const/4 v0, 0x0
+ 
+     invoke-virtual {v5, v0}, Landroid/widget/FrameLayout;->setAlpha(F)V
+@@ -49198,20 +49090,17 @@
+ 
+     move-object/from16 v24, v5
+ 
+-    .end local v5    # "card":Landroid/widget/FrameLayout;
+-    .local v24, "card":Landroid/widget/FrameLayout;
++
+     move/from16 v5, v21
+ 
+     move/from16 v21, v6
+ 
+-    .end local v6    # "index":I
+-    .local v21, "index":I
++
+     move/from16 v6, v22
+ 
+     move-object/from16 v22, v7
+ 
+-    .end local v7    # "phase":Lir/nava/music/MainActivity$Phase;
+-    .local v22, "phase":Lir/nava/music/MainActivity$Phase;
++
+     move-object/from16 v7, v23
+ 
+     invoke-static/range {v0 .. v7}, Lir/nava/music/MainActivity;->put$default(Lir/nava/music/MainActivity;Landroid/widget/LinearLayout;Landroid/view/View;IIFILjava/lang/Object;)V
+@@ -49231,25 +49120,24 @@
+     nop
+ 
+     .line 4429
+-    .end local v20    # "$i$a$-forEachIndexed-MainActivity$refreshExploreBox$1":I
+-    .end local v21    # "index":I
+-    .end local v22    # "phase":Lir/nava/music/MainActivity$Phase;
+-    .end local v24    # "card":Landroid/widget/FrameLayout;
++
++
++
++
+     move/from16 v0, v19
+ 
+-    .end local v18    # "item$iv":Ljava/lang/Object;
+     goto/16 :goto_1
+ 
+     .line 4430
+-    .end local v19    # "index$iv":I
+-    .restart local v0    # "index$iv":I
++
++
+     :cond_9
+     nop
+ 
+     .line 2231
+-    .end local v0    # "index$iv":I
+-    .end local v15    # "$this$forEachIndexed$iv":Ljava/lang/Iterable;
+-    .end local v16    # "$i$f$forEachIndexed":I
++
++
++
+     return-void
+ .end method
+ 
+@@ -69233,6 +69121,9 @@
+     check-cast v1, Landroid/content/Context;
+ 
+     invoke-virtual {v0, v1, p1}, Lir/nava/music/ArtistLikes;->toggle(Landroid/content/Context;Ljava/lang/String;)Z
++    iget v0,p0,Lir/nava/music/MainActivity;->headerLikesRevision:I
++    add-int/lit8 v0,v0,0x1
++    iput v0,p0,Lir/nava/music/MainActivity;->headerLikesRevision:I
+ 
+     .line 2033
+     invoke-static {p0, p1, p2, p3, p4}, Lir/nava/music/MainActivity;->showArtistPage$refreshArtistLike(Lir/nava/music/MainActivity;Ljava/lang/String;Landroid/widget/LinearLayout;Landroid/widget/TextView;Lir/nava/music/Glyph;)V
+@@ -75074,3 +74965,137 @@
+     .line 767
+     return-void
+ .end method
++
++
++.method private final matchesExploreHeader(Lir/nava/music/ExploreHeaderTask;Lir/nava/music/Profile;)Z
++    .locals 3
++    if-eqz p1,:no
++    iget-object v0,p1,Lir/nava/music/ExploreHeaderTask;->tracks:Ljava/util/List;
++    iget-object v1,p0,Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
++    if-ne v0,v1,:no
++    iget-object v0,p1,Lir/nava/music/ExploreHeaderTask;->suggestions:Ljava/util/List;
++    iget-object v1,p0,Lir/nava/music/MainActivity;->suggestions:Ljava/util/List;
++    if-ne v0,v1,:no
++    iget-object v0,p1,Lir/nava/music/ExploreHeaderTask;->profile:Lir/nava/music/Profile;
++    if-ne v0,p2,:no
++    iget-object v0,p1,Lir/nava/music/ExploreHeaderTask;->current:Lir/nava/music/Track;
++    sget-object v1,Lir/nava/music/PlayerService;->Companion:Lir/nava/music/PlayerService$Companion;
++    invoke-virtual {v1},Lir/nava/music/PlayerService$Companion;->getCurrent()Lir/nava/music/Track;
++    move-result-object v1
++    if-ne v0,v1,:no
++    iget v0,p1,Lir/nava/music/ExploreHeaderTask;->signalRevision:I
++    iget-object v1,p0,Lir/nava/music/MainActivity;->signals:Lir/nava/music/Signals;
++    invoke-virtual {v1},Lir/nava/music/Signals;->profileRevision()I
++    move-result v1
++    if-ne v0,v1,:no
++    iget v0,p1,Lir/nava/music/ExploreHeaderTask;->likesRevision:I
++    iget v1,p0,Lir/nava/music/MainActivity;->headerLikesRevision:I
++    if-ne v0,v1,:no
++    iget-object v0,p1,Lir/nava/music/ExploreHeaderTask;->activePhase:Ljava/lang/String;
++    iget-object v1,p0,Lir/nava/music/MainActivity;->activePhase:Ljava/lang/String;
++    invoke-static {v0,v1},Lkotlin/jvm/internal/Intrinsics;->areEqual(Ljava/lang/Object;Ljava/lang/Object;)Z
++    move-result v0
++    return v0
++    :no
++    const/4 v0,0x0
++    return v0
++.end method
++
++.method private final requestExploreHeader(Lir/nava/music/Profile;)V
++    .locals 4
++    invoke-virtual {p0},Lir/nava/music/MainActivity;->isDestroyed()Z
++    move-result v0
++    if-nez v0,:done
++    iget-object v0,p0,Lir/nava/music/MainActivity;->headerReady:Lir/nava/music/ExploreHeaderTask;
++    invoke-direct {p0,v0,p1},Lir/nava/music/MainActivity;->matchesExploreHeader(Lir/nava/music/ExploreHeaderTask;Lir/nava/music/Profile;)Z
++    move-result v1
++    if-eqz v1,:request
++    invoke-direct {p0,v0},Lir/nava/music/MainActivity;->bindExploreHeader(Lir/nava/music/ExploreHeaderTask;)V
++    return-void
++    :request
++    iget-object v0,p0,Lir/nava/music/MainActivity;->headerPending:Lir/nava/music/ExploreHeaderTask;
++    if-nez v0,:done
++    new-instance v0,Lir/nava/music/ExploreHeaderTask;
++    iget-object v1,p0,Lir/nava/music/MainActivity;->handler:Landroid/os/Handler;
++    invoke-direct {v0,p0,v1},Lir/nava/music/ExploreHeaderTask;-><init>(Lir/nava/music/MainActivity;Landroid/os/Handler;)V
++    iput-object p1,v0,Lir/nava/music/ExploreHeaderTask;->profile:Lir/nava/music/Profile;
++    iget-object v1,p0,Lir/nava/music/MainActivity;->tracks:Ljava/util/List;
++    iput-object v1,v0,Lir/nava/music/ExploreHeaderTask;->tracks:Ljava/util/List;
++    iget-object v1,p0,Lir/nava/music/MainActivity;->suggestions:Ljava/util/List;
++    iput-object v1,v0,Lir/nava/music/ExploreHeaderTask;->suggestions:Ljava/util/List;
++    sget-object v1,Lir/nava/music/PlayerService;->Companion:Lir/nava/music/PlayerService$Companion;
++    invoke-virtual {v1},Lir/nava/music/PlayerService$Companion;->getCurrent()Lir/nava/music/Track;
++    move-result-object v1
++    iput-object v1,v0,Lir/nava/music/ExploreHeaderTask;->current:Lir/nava/music/Track;
++    iget-object v1,p0,Lir/nava/music/MainActivity;->signals:Lir/nava/music/Signals;
++    invoke-virtual {v1},Lir/nava/music/Signals;->profileRevision()I
++    move-result v1
++    iput v1,v0,Lir/nava/music/ExploreHeaderTask;->signalRevision:I
++    iget v1,p0,Lir/nava/music/MainActivity;->headerLikesRevision:I
++    iput v1,v0,Lir/nava/music/ExploreHeaderTask;->likesRevision:I
++    iget-object v1,p0,Lir/nava/music/MainActivity;->activePhase:Ljava/lang/String;
++    iput-object v1,v0,Lir/nava/music/ExploreHeaderTask;->activePhase:Ljava/lang/String;
++    iput-object v0,p0,Lir/nava/music/MainActivity;->headerPending:Lir/nava/music/ExploreHeaderTask;
++    iget-object v1,p0,Lir/nava/music/MainActivity;->io:Ljava/util/concurrent/ExecutorService;
++    :try_start
++    invoke-interface {v1,v0},Ljava/util/concurrent/ExecutorService;->execute(Ljava/lang/Runnable;)V
++    :try_end
++    .catch Ljava/util/concurrent/RejectedExecutionException; {:try_start .. :try_end} :rejected
++    goto :done
++    :rejected
++    move-exception v0
++    const/4 v0,0x0
++    iput-object v0,p0,Lir/nava/music/MainActivity;->headerPending:Lir/nava/music/ExploreHeaderTask;
++    :done
++    return-void
++.end method
++
++.method public final finishExploreHeader(Lir/nava/music/ExploreHeaderTask;)V
++    .locals 3
++    iget-object v0,p0,Lir/nava/music/MainActivity;->headerPending:Lir/nava/music/ExploreHeaderTask;
++    if-ne v0,p1,:done
++    const/4 v0,0x0
++    iput-object v0,p0,Lir/nava/music/MainActivity;->headerPending:Lir/nava/music/ExploreHeaderTask;
++    invoke-virtual {p0},Lir/nava/music/MainActivity;->isDestroyed()Z
++    move-result v0
++    if-nez v0,:done
++    iget-boolean v0,p1,Lir/nava/music/ExploreHeaderTask;->success:Z
++    if-eqz v0,:done
++    iget-object v0,p0,Lir/nava/music/MainActivity;->profileCache:Lir/nava/music/Profile;
++    invoke-direct {p0,p1,v0},Lir/nava/music/MainActivity;->matchesExploreHeader(Lir/nava/music/ExploreHeaderTask;Lir/nava/music/Profile;)Z
++    move-result v0
++    if-eqz v0,:retry
++    iput-object p1,p0,Lir/nava/music/MainActivity;->headerReady:Lir/nava/music/ExploreHeaderTask;
++    iget v0,p0,Lir/nava/music/MainActivity;->tab:I
++    const/4 v1,0x1
++    if-ne v0,v1,:done
++    invoke-direct {p0,p1},Lir/nava/music/MainActivity;->bindExploreHeader(Lir/nava/music/ExploreHeaderTask;)V
++    goto :done
++    :retry
++    iget v0,p0,Lir/nava/music/MainActivity;->tab:I
++    const/4 v1,0x1
++    if-ne v0,v1,:done
++    invoke-direct {p0},Lir/nava/music/MainActivity;->refreshExploreBox()V
++    :done
++    return-void
++.end method
++
++.method private final bindExploreHeader(Lir/nava/music/ExploreHeaderTask;)V
++    .locals 5
++    iget-object v0,p0,Lir/nava/music/MainActivity;->headerApplied:Lir/nava/music/ExploreHeaderTask;
++    if-eq v0,p1,:done
++    iput-object p1,p0,Lir/nava/music/MainActivity;->headerApplied:Lir/nava/music/ExploreHeaderTask;
++    invoke-static {},Landroid/os/SystemClock;->elapsedRealtime()J
++    move-result-wide v2
++    iget-object v0,p1,Lir/nava/music/ExploreHeaderTask;->artists:Ljava/util/List;
++    invoke-direct {p0,v0},Lir/nava/music/MainActivity;->refreshArtistShelf(Ljava/util/List;)V
++    iget-object v0,p1,Lir/nava/music/ExploreHeaderTask;->phases:Ljava/util/List;
++    invoke-direct {p0,v0},Lir/nava/music/MainActivity;->bindExplorePhases(Ljava/util/List;)V
++    invoke-static {},Landroid/os/SystemClock;->elapsedRealtime()J
++    move-result-wide v0
++    sub-long/2addr v0,v2
++    const-string v2,"explore_header_bind"
++    invoke-static {v2,v0,v1},Lir/nava/music/ExploreHeaderTask;->logTime(Ljava/lang/String;J)V
++    :done
++    return-void
++.end method
+--- /dev/null
++++ b/smali/ir/nava/music/ExploreHeaderTask.smali
+@@ -0,0 +1,75 @@
++.class public final Lir/nava/music/ExploreHeaderTask;
++.super Ljava/lang/Object;
++.implements Ljava/lang/Runnable;
++.field private final owner:Lir/nava/music/MainActivity;
++.field private final handler:Landroid/os/Handler;
++.field public tracks:Ljava/util/List;
++.field public suggestions:Ljava/util/List;
++.field public profile:Lir/nava/music/Profile;
++.field public current:Lir/nava/music/Track;
++.field public signalRevision:I
++.field public likesRevision:I
++.field public activePhase:Ljava/lang/String;
++.field public artists:Ljava/util/List;
++.field public phases:Ljava/util/List;
++.field public success:Z
++.field private finished:Z
++.method public constructor <init>(Lir/nava/music/MainActivity;Landroid/os/Handler;)V
++    .locals 0
++    invoke-direct {p0},Ljava/lang/Object;-><init>()V
++    iput-object p1,p0,Lir/nava/music/ExploreHeaderTask;->owner:Lir/nava/music/MainActivity;
++    iput-object p2,p0,Lir/nava/music/ExploreHeaderTask;->handler:Landroid/os/Handler;
++    return-void
++.end method
++.method public run()V
++    .locals 7
++    iget-boolean v0,p0,Lir/nava/music/ExploreHeaderTask;->finished:Z
++    if-nez v0,:deliver
++    invoke-static {},Landroid/os/SystemClock;->elapsedRealtime()J
++    move-result-wide v5
++    :try_start
++    iget-object v0,p0,Lir/nava/music/ExploreHeaderTask;->owner:Lir/nava/music/MainActivity;
++    iget-object v1,p0,Lir/nava/music/ExploreHeaderTask;->profile:Lir/nava/music/Profile;
++    iget-object v2,p0,Lir/nava/music/ExploreHeaderTask;->tracks:Ljava/util/List;
++    iget-object v3,p0,Lir/nava/music/ExploreHeaderTask;->suggestions:Ljava/util/List;
++    iget-object v4,p0,Lir/nava/music/ExploreHeaderTask;->current:Lir/nava/music/Track;
++    invoke-virtual {v0,v1,v2,v3,v4},Lir/nava/music/MainActivity;->computeExploreArtists(Lir/nava/music/Profile;Ljava/util/List;Ljava/util/List;Lir/nava/music/Track;)Ljava/util/List;
++    move-result-object v3
++    iput-object v3,p0,Lir/nava/music/ExploreHeaderTask;->artists:Ljava/util/List;
++    invoke-virtual {v0,v1,v2},Lir/nava/music/MainActivity;->computeExplorePhases(Lir/nava/music/Profile;Ljava/util/List;)Ljava/util/List;
++    move-result-object v3
++    iput-object v3,p0,Lir/nava/music/ExploreHeaderTask;->phases:Ljava/util/List;
++    const/4 v0,0x1
++    iput-boolean v0,p0,Lir/nava/music/ExploreHeaderTask;->success:Z
++    :try_end
++    .catch Ljava/lang/Exception; {:try_start .. :try_end} :failed
++    goto :post
++    :failed
++    move-exception v0
++    :post
++    invoke-static {},Landroid/os/SystemClock;->elapsedRealtime()J
++    move-result-wide v0
++    sub-long/2addr v0,v5
++    const-string v2,"explore_header_compute"
++    invoke-static {v2,v0,v1},Lir/nava/music/ExploreHeaderTask;->logTime(Ljava/lang/String;J)V
++    const/4 v0,0x1
++    iput-boolean v0,p0,Lir/nava/music/ExploreHeaderTask;->finished:Z
++    iget-object v0,p0,Lir/nava/music/ExploreHeaderTask;->handler:Landroid/os/Handler;
++    invoke-virtual {v0,p0},Landroid/os/Handler;->post(Ljava/lang/Runnable;)Z
++    return-void
++    :deliver
++    iget-object v0,p0,Lir/nava/music/ExploreHeaderTask;->owner:Lir/nava/music/MainActivity;
++    invoke-virtual {v0,p0},Lir/nava/music/MainActivity;->finishExploreHeader(Lir/nava/music/ExploreHeaderTask;)V
++    return-void
++.end method
++.method public static logTime(Ljava/lang/String;J)V
++    .locals 3
++    new-instance v0,Lorg/json/JSONObject;
++    invoke-direct {v0},Lorg/json/JSONObject;-><init>()V
++    const-string v1,"ms"
++    invoke-virtual {v0,v1,p1,p2},Lorg/json/JSONObject;->put(Ljava/lang/String;J)Lorg/json/JSONObject;
++    move-result-object v0
++    sget-object v1,Lir/nava/music/Telemetry;->INSTANCE:Lir/nava/music/Telemetry;
++    invoke-virtual {v1,p0,v0},Lir/nava/music/Telemetry;->log(Ljava/lang/String;Lorg/json/JSONObject;)V
++    return-void
++.end method
