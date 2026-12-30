@@ -20,6 +20,16 @@ internal class NavaLoadingDialog(private val activity: Activity) {
     private val dialog = Dialog(activity)
     private var onDismiss: (() -> Unit)? = null
     private val mark = Glyph(activity,"wave","در حال جست‌وجو",accent,27)
+    private val success = TextView(activity).apply {
+        text = "✓"
+        textSize = 34f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(accent)
+        gravity = Gravity.CENTER
+        contentDescription = "دانلود تأیید شد"
+        visibility = View.GONE
+    }
+    private val cancel: TextView
     private fun dp(n: Int) = (activity.resources.displayMetrics.density * n + .5f).toInt()
 
     init {
@@ -39,7 +49,8 @@ internal class NavaLoadingDialog(private val activity: Activity) {
         mark.background = null
         mark.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         card.addView(mark,LinearLayout.LayoutParams(dp(64),dp(64)))
-        val cancel = TextView(activity).apply {
+        card.addView(success,LinearLayout.LayoutParams(dp(64),dp(64)))
+        cancel = TextView(activity).apply {
             text = "لغو"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
@@ -69,6 +80,33 @@ internal class NavaLoadingDialog(private val activity: Activity) {
             mark.spinner = true
         }
         return this
+    }
+    /** After a result is chosen, reservation/queueing is already in progress.
+        Do not offer a search cancellation which cannot cancel the OS transfer. */
+    fun confirming() {
+        if (!dialog.isShowing) return
+        dialog.setCancelable(false)
+        cancel.setOnClickListener(null)
+        cancel.isClickable = false
+        cancel.isFocusable = false
+        cancel.text = "در حال تأیید"
+        mark.contentDescription = "در حال تأیید دانلود"
+    }
+    /** A positive state only after the existing queue callback succeeds. */
+    fun confirmed() {
+        if (!dialog.isShowing || activity.isFinishing || activity.isDestroyed) return
+        dialog.setCancelable(false)
+        mark.spinner = false
+        mark.visibility = View.GONE
+        success.visibility = View.VISIBLE
+        cancel.setOnClickListener(null)
+        cancel.isClickable = false
+        cancel.isFocusable = false
+        cancel.text = "تأیید شد"
+        success.scaleX = .80f
+        success.scaleY = .80f
+        success.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
+        success.postDelayed({ if (dialog.isShowing) dialog.dismiss() },750L)
     }
     val isShowing get() = dialog.isShowing
     fun dismiss() = dialog.dismiss()
