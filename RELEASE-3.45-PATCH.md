@@ -4,4 +4,4 @@ Actual release baseline: published signed 3.44, code 65, SHA-256 `e1687b0818fe8b
 
 The exact title with primary artist among the credited names is accepted even with additional guest credits; unrelated primary artists and different versions remain rejected. Source in this branch is a compatibility patch, not the full separately developed 3.44 tree. API schema, source and coin logic are unchanged.
 
-29 Kotlin metadata identity tests passed; signed package code 66/version 3.45 and original certificate verified. Public APK SHA-256 `35c876ffc8b95133b4b84acae540581a3d8538acd08e8bd8c702a339d769bc87`. No audio was fetched by testing.
+29 Kotlin metadata identity tests passed; package code 66/version 3.45 verified. Initial publication used the old debug signer and was rejected on devices running 3.44 signed with the newer release key. Corrected publication uses the exact 3.44 release certificate SHA-256 `425b86796aab747734d176e60dd2aa3a28590d36c1e1baf961f2f1d44806506e`, at `nava-3.45-r2.apk`. Verified public APK SHA-256 `a53c482c0274411fee3a74429869fcf27c4452f4b52c9d7b9f159ed22aabcd8d`. No audio was fetched by testing.
