@@ -1,0 +1,123 @@
+--- base.py	2026-12-31 10:26:52.672000000 +0000
++++ api_server.py	2026-12-31 10:27:22.460000000 +0000
+@@ -32,7 +32,11 @@
+         device_hash TEXT NOT NULL, transfer_id TEXT NOT NULL,
+         status TEXT NOT NULL CHECK(status IN ('reserved','committed','released','expired')),
+         created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
++        coin_cost INTEGER NOT NULL DEFAULT 1 CHECK(coin_cost IN (0,1)),
+         PRIMARY KEY(device_hash, transfer_id))""")
++    # Upgrade pre-VIP reservations in place. Old rows retain their one-coin cost.
++    if not any(row[1] == "coin_cost" for row in c.execute("PRAGMA table_info(transfer_reservations)")):
++        c.execute("ALTER TABLE transfer_reservations ADD COLUMN coin_cost INTEGER NOT NULL DEFAULT 1 CHECK(coin_cost IN (0,1))")
+     c.execute("CREATE INDEX IF NOT EXISTS transfer_reservations_active ON transfer_reservations(device_hash,status,expires_at)")
+     c.execute("""CREATE TABLE IF NOT EXISTS subscriptions(
+         device_hash TEXT PRIMARY KEY, product_id TEXT NOT NULL,
+@@ -47,8 +51,8 @@
+ WHEEL_REWARDS = [1, 2, 3, 5, 2, 10, 3, 20]
+ WHEEL_WEIGHTS = [28, 24, 18, 10, 12, 4, 3, 1]
+ WELCOME_POINTS = 0
+-# Premium (Bazaar IAP) placeholder product. Benefit scope: premium explore,
+-# profile and sync features only. NOT connected to any download feature.
++# Premium (Bazaar IAP): active, verified monthly entitlement has unlimited
++# coins for authorized transfers. Finite earned balances remain intact.
+ PREMIUM_PRODUCT_ID = os.environ.get("NAVA_PREMIUM_PRODUCT_ID", "nava_premium_monthly")
+ PREMIUM_PRICE_TOMAN = 50000
+ PREMIUM_PERIOD_DAYS = 30
+@@ -92,9 +96,10 @@
+     if row and row[1] == "active" and row[2] <= now:
+         c.execute("UPDATE subscriptions SET status='expired',updated_at=? WHERE device_hash=?", (now, device))
+         row = (row[0], "expired", row[2], now)
+-    active = bool(row and row[1] == "active" and row[2] > now)
++    active = bool(row and row[0] == PREMIUM_PRODUCT_ID and row[1] == "active" and row[2] > now)
+     return {
+         "premium": active,
++        "unlimitedCoins": active,
+         "status": row[1] if row else "none",
+         "productId": row[0] if row else PREMIUM_PRODUCT_ID,
+         "expiresAt": int(row[2]) * 1000 if row else 0,
+@@ -129,9 +134,13 @@
+     spin = c.execute("SELECT reward,segment,claim_id,created_at FROM wheel_spins WHERE device_hash=? AND spin_date=?",
+                      (device, today)).fetchone()
+     # Reservations affect spendable balance, not the durable point ledger.
+-    reserved = c.execute("SELECT COUNT(*) FROM transfer_reservations WHERE device_hash=? AND status='reserved' AND expires_at>?",
++    reserved = c.execute("SELECT COALESCE(SUM(coin_cost),0) FROM transfer_reservations WHERE device_hash=? AND status='reserved' AND expires_at>?",
+                          (device, int(time.time()))).fetchone()[0]
++    subscription = subscription_state(c, device)
++    unlimited = subscription["unlimitedCoins"]
+     return {
++        "unlimitedCoins": unlimited,
++        "premiumExpiresAt": subscription["expiresAt"] if unlimited else 0,
+         "balance": max(0, balance - reserved), "totalBalance": balance, "reservedBalance": reserved,
+         "canSpin": spin is None, "spinDate": today,
+         "nextSpinAt": int(nxt.timestamp() * 1000), "serverTime": int(time.time() * 1000),
+@@ -150,45 +159,56 @@
+     c.execute("UPDATE transfer_reservations SET status='expired',updated_at=? WHERE device_hash=? AND status='reserved' AND expires_at<=?",
+               (now, device, now))
+     before = wheel_state(c, device)
+-    row = c.execute("SELECT status,expires_at FROM transfer_reservations WHERE device_hash=? AND transfer_id=?",
++    row = c.execute("SELECT status,expires_at,coin_cost FROM transfer_reservations WHERE device_hash=? AND transfer_id=?",
+                     (device, transfer_id)).fetchone()
+-    status, expires = row if row else (None, 0)
++    status, expires, cost = row if row else (None, 0, 1)
+     code, error, duplicate = 200, None, False
+     if action == "reserve":
+         if status == "reserved":
+             duplicate = True
+         elif status is not None:
+             code, error = 409, "transfer_" + status
+-        elif before["balance"] < 1:
++        elif not before["unlimitedCoins"] and before["balance"] < 1:
+             code, error = 409, "insufficient_points"
+         else:
+             status, expires = "reserved", now + TRANSFER_TTL
+-            c.execute("INSERT INTO transfer_reservations VALUES(?,?,?,?,?,?)",
+-                      (device, transfer_id, status, now, expires, now))
++            cost = 0 if before["unlimitedCoins"] else 1
++            c.execute("""INSERT INTO transfer_reservations
++                          (device_hash,transfer_id,status,created_at,expires_at,updated_at,coin_cost)
++                          VALUES(?,?,?,?,?,?,?)""",
++                      (device, transfer_id, status, now, expires, now, cost))
+     elif action == "commit":
+         if status == "committed":
+             duplicate = True
+         elif status != "reserved":
+             code, error = 409, "transfer_" + (status or "not_reserved")
+         else:
+-            # Only a live reservation can be consumed, exactly once.
+-            changed = c.execute("UPDATE points SET balance=balance-1,updated_at=? WHERE device_hash=? AND balance>=1",
+-                                (now, device)).rowcount
++            # Honor a free reservation begun under active premium through its
++            # original TTL; an entitlement activated after reserve also makes
++            # the commit free. No credit is minted and no ledger debit occurs.
++            cost = 0 if before["unlimitedCoins"] else cost
++            changed = 1
++            if cost:
++                changed = c.execute("UPDATE points SET balance=balance-?,updated_at=? WHERE device_hash=? AND balance>=?",
++                                    (cost, now, device, cost)).rowcount
+             if changed != 1:
+                 code, error = 409, "insufficient_points"
+             else:
+                 status = "committed"
+-                c.execute("UPDATE transfer_reservations SET status=?,updated_at=? WHERE device_hash=? AND transfer_id=?",
+-                          (status, now, device, transfer_id))
+-                c.execute("INSERT INTO point_ledger(device_hash,delta,reason,ref,created_at) VALUES(?,?,?,?,?)",
+-                          (device, -1, "authorized_transfer", transfer_id, now))
++                c.execute("UPDATE transfer_reservations SET status=?,updated_at=?,coin_cost=? WHERE device_hash=? AND transfer_id=?",
++                          (status, now, cost, device, transfer_id))
++                if cost:
++                    c.execute("INSERT INTO point_ledger(device_hash,delta,reason,ref,created_at) VALUES(?,?,?,?,?)",
++                              (device, -cost, "authorized_transfer", transfer_id, now))
+     elif action == "release":
+         if status is None:
+             # A release may race an earlier request whose response timed out.
+             # Record a tombstone so a delayed reservation cannot strand a coin.
+             status, expires = "released", 0
+-            c.execute("INSERT INTO transfer_reservations VALUES(?,?,?,?,?,?)",
+-                      (device, transfer_id, status, now, expires, now))
++            c.execute("""INSERT INTO transfer_reservations
++                          (device_hash,transfer_id,status,created_at,expires_at,updated_at,coin_cost)
++                          VALUES(?,?,?,?,?,?,?)""",
++                      (device, transfer_id, status, now, expires, now, 0))
+         elif status == "reserved":
+             status = "released"
+             c.execute("UPDATE transfer_reservations SET status=?,updated_at=? WHERE device_hash=? AND transfer_id=?",
