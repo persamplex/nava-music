@@ -1,0 +1,138 @@
+--- a/smali/ir/nava/music/MainActivity.smali
++++ b/smali/ir/nava/music/MainActivity.smali
+@@ -47261,6 +47261,12 @@
+ .method private final refreshPoints()V
+     .locals 6
+ 
++    # The server and cached ledger stay authoritative; hold only presentation
++    # until the wheel animator's end callback releases its existing lock.
++    iget-boolean v0,p0,Lir/nava/music/MainActivity;->wheelSpinning:Z
++    if-eqz v0,:wheel_balance_ready
++    return-void
++    :wheel_balance_ready
+     invoke-static {}, Lir/nava/music/VipCoins;->active()Z
+ 
+     move-result v0
+--- a/smali/ir/nava/music/MainActivity$spinWheel$1.smali
++++ b/smali/ir/nava/music/MainActivity$spinWheel$1.smali
+@@ -94,8 +94,11 @@
+ 
+     move-result v0
+ 
+-    if-eqz v0, :cond_0
+-
++    if-nez v0,:wheel_response_dead
++    invoke-virtual {p0},Lir/nava/music/MainActivity;->isFinishing()Z
++    move-result v0
++    if-eqz v0,:cond_0
++    :wheel_response_dead
+     return-void
+ 
+     .line 2788
+@@ -254,6 +257,10 @@
+     :goto_1
+     invoke-static {p0, v1}, Lir/nava/music/MainActivity;->access$setWheelSpinning$p(Lir/nava/music/MainActivity;Z)V
+ 
++    # A network/denied spin never animates. Reconcile any server-authoritative
++    # balance change immediately; existing fetch still confirms state.
++    invoke-static {p0},Lir/nava/music/MainActivity;->access$refreshPoints(Lir/nava/music/MainActivity;)V
++
+     .line 2790
+     invoke-static {p0}, Lir/nava/music/MainActivity;->access$getWheelStatus$p(Lir/nava/music/MainActivity;)Landroid/widget/TextView;
+ 
+@@ -310,6 +317,15 @@
+     invoke-static {p1, v0}, Lkotlin/jvm/internal/Intrinsics;->checkNotNullParameter(Ljava/lang/Object;Ljava/lang/String;)V
+ 
+     .line 2801
++    invoke-virtual {p0},Lir/nava/music/MainActivity;->isDestroyed()Z
++    move-result v0
++    if-nez v0,:wheel_update_dead
++    invoke-virtual {p0},Lir/nava/music/MainActivity;->isFinishing()Z
++    move-result v0
++    if-eqz v0,:wheel_update_live
++    :wheel_update_dead
++    return-void
++    :wheel_update_live
+     invoke-static {p0}, Lir/nava/music/MainActivity;->access$getWheelView$p(Lir/nava/music/MainActivity;)Lir/nava/music/WheelView;
+ 
+     move-result-object v0
+--- a/smali/ir/nava/music/MainActivity$spinWheel$1$1$2$2.smali
++++ b/smali/ir/nava/music/MainActivity$spinWheel$1$1$2$2.smali
+@@ -40,6 +40,10 @@
+ 
+ .field final synthetic this$0:Lir/nava/music/MainActivity;
+ 
++.field private wheelAnimationCancelled:Z
++
++.field private wheelAnimationHandled:Z
++
+ 
+ # direct methods
+ .method public static synthetic $r8$lambda$M0INVioPxMBmaJsHH9YVT8F0L9E(Lir/nava/music/MainActivity;)V
+@@ -202,16 +206,47 @@
+     invoke-static {p1, v0}, Lkotlin/jvm/internal/Intrinsics;->checkNotNullParameter(Ljava/lang/Object;Ljava/lang/String;)V
+ 
+     .line 2804
++    # Cancellation also calls onAnimationEnd; handle exactly once and never
++    # celebrate a cancelled or hidden animation. The ledger is not touched.
++    iget-boolean v0,p0,Lir/nava/music/MainActivity$spinWheel$1$1$2$2;->wheelAnimationHandled:Z
++    if-eqz v0,:wheel_finish_once
++    return-void
++    :wheel_finish_once
++    const/4 v0,0x1
++    iput-boolean v0,p0,Lir/nava/music/MainActivity$spinWheel$1$1$2$2;->wheelAnimationHandled:Z
+     iget-object v0, p0, Lir/nava/music/MainActivity$spinWheel$1$1$2$2;->this$0:Lir/nava/music/MainActivity;
+ 
+     const/4 v1, 0x0
+ 
+     invoke-static {v0, v1}, Lir/nava/music/MainActivity;->access$setWheelSpinning$p(Lir/nava/music/MainActivity;Z)V
+ 
++    invoke-virtual {v0},Lir/nava/music/MainActivity;->isDestroyed()Z
++    move-result v1
++    if-nez v1,:wheel_finish_dead
++    invoke-virtual {v0},Lir/nava/music/MainActivity;->isFinishing()Z
++    move-result v1
++    if-eqz v1,:wheel_finish_live
++    :wheel_finish_dead
++    return-void
++    :wheel_finish_live
++
+     .line 2805
+     iget-object v0, p0, Lir/nava/music/MainActivity$spinWheel$1$1$2$2;->this$0:Lir/nava/music/MainActivity;
+ 
+     invoke-static {v0}, Lir/nava/music/MainActivity;->access$refreshPoints(Lir/nava/music/MainActivity;)V
++
++    iget-boolean v1,p0,Lir/nava/music/MainActivity$spinWheel$1$1$2$2;->wheelAnimationCancelled:Z
++    if-nez v1,:wheel_finish_silent
++    invoke-static {v0},Lir/nava/music/MainActivity;->access$getWheelPage$p(Lir/nava/music/MainActivity;)Landroid/widget/FrameLayout;
++    move-result-object v1
++    if-eqz v1,:wheel_finish_silent
++    invoke-virtual {v1},Landroid/widget/FrameLayout;->getVisibility()I
++    move-result v1
++    if-eqz v1,:wheel_finish_celebrate
++    :wheel_finish_silent
++    invoke-static {v0},Lir/nava/music/MainActivity;->access$refreshWheel(Lir/nava/music/MainActivity;)V
++    goto/16 :wheel_finish_log
++    :wheel_finish_celebrate
+ 
+     .line 2806
+     iget-object v0, p0, Lir/nava/music/MainActivity$spinWheel$1$1$2$2;->this$0:Lir/nava/music/MainActivity;
+@@ -438,6 +473,7 @@
+ 
+     invoke-virtual {v0, v2, v3, v4}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
+ 
++    :wheel_finish_log
+     .line 2816
+     sget-object v0, Lir/nava/music/Telemetry;->INSTANCE:Lir/nava/music/Telemetry;
+ 
+@@ -482,3 +518,10 @@
+     .line 2818
+     return-void
+ .end method
++
++.method public onAnimationCancel(Landroid/animation/Animator;)V
++    .locals 1
++    const/4 v0,0x1
++    iput-boolean v0,p0,Lir/nava/music/MainActivity$spinWheel$1$1$2$2;->wheelAnimationCancelled:Z
++    return-void
++.end method
